@@ -32,7 +32,20 @@
 
 #include "useradd_app.hpp"
 
-int main(int argc, char* argv[]) {
+#include <shellapi.h>
+
+#pragma comment(lib, "shell32.lib")
+
+int main() {
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv == nullptr) {
+        std::wcerr << L"useradd: unable to parse the Unicode command line.\n";
+        return 4;
+    }
+
     Application app;
-    return app.Run(argc, argv);
+    const int result = app.Run(argc, argv);
+    LocalFree(argv);
+    return result;
 }

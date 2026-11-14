@@ -15,19 +15,18 @@ if ! command -v clang++ >/dev/null 2>&1; then
 fi
 
 echo "[iconv] Compiling with clang++..."
-if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 iconv.cpp -Wl,/subsystem:console -o iconv.exe
-    TARGET="iconv.exe"
-else
-    clang++ -std=c++17 -O2 iconv.cpp -o iconv
-    TARGET="iconv"
+if [[ "$OSTYPE" != "msys" && "$OSTYPE" != "cygwin" && "$OSTYPE" != "win32" ]]; then
+    echo "[iconv] Error: this utility requires the Windows API." >&2
+    exit 1
 fi
+
+clang++ -std=c++17 -O2 iconv.cpp iconv_app.cpp iconv_codec.cpp iconv_options.cpp iconv_reporter.cpp -Wl,/subsystem:console -o iconv.exe
+TARGET="iconv.exe"
 
 echo "[iconv] Build successful: $TARGET"
 
 if [ "$1" != "noinstall" ]; then
-    if [ -d "../../bin" ]; then
-        cp -f "$TARGET" "../../bin/"
-        echo "[iconv] Installed to ../../bin/$TARGET"
-    fi
+    mkdir -p "../../bin"
+    cp -f "$TARGET" "../../bin/"
+    echo "[iconv] Installed to ../../bin/$TARGET"
 fi

@@ -1,56 +1,56 @@
 # inetd
 
-## What it does
-Acts as a super-server that listens on configured TCP and UDP ports and starts the appropriate service handler when traffic arrives.
-
-It supports classic `inetd.conf`-style service definitions and can also run built-in micro-services such as echo, daytime, and discard.
+`inetd` listens for configured TCP and UDP services. It runs in the foreground
+and dispatches built-in handlers or external TCP programs.
 
 ## Usage
+
 ```text
-inetd [options]
+inetd [OPTIONS] [CONFIG_FILE]
 ```
 
-## Options
-- `-c`, `--config <file>`: select the configuration file to load
-- `-d`, `--debug`: run in debug foreground mode
-- `-v`, `--verbose`: enable verbose logging
-- `-h`, `--help`: show help text
+- `-c`, `--config FILE`: select the configuration file.
+- `-d`, `--debug`: enable debug and verbose logging.
+- `-v`, `--verbose`: enable informational logging.
+- `--check-config`: validate the file without binding ports.
+- `-h`, `--help`; `-V`, `--version`: show help or version.
 
-## Configuration Format
+The default configuration file is `inetd.conf` in the current directory.
+`inetd` does not require administrator privileges unconditionally; the running
+Windows account must have permission to bind the configured ports.
+
+## Configuration
+
+Each non-comment line has this form:
+
 ```text
-<service_name> <sock_type> <proto> <wait/nowait> <user> <server_prog> [args...]
+<service> <stream|dgram> <tcp|udp> <wait|nowait> <user> <program> [args...]
 ```
 
-Fields:
-- `service_name`: service name or numeric port
-- `sock_type`: `stream` or `dgram`
-- `proto`: `tcp` or `udp`
-- `wait/nowait`: whether the server holds the socket or accepts new connections concurrently
-- `user`: compatibility field preserved for Solaris-style configurations
-- `server_prog`: executable path or `internal`
-- `args`: optional command-line arguments
+The service is a numeric port or a name in the Windows services database.
+Double quotes group fields containing spaces; `#` begins a comment only outside
+quotes. `stream` requires `tcp`; `dgram` requires `udp`.
 
-## Built-in Services
-- `echo`: reflects received data back to the client
-- `daytime`: returns the current date and time
-- `discard`: consumes input and returns nothing
+Built-in services are `echo`, `daytime`, and `discard`, configured with
+`program` set to `internal`. When using a numeric/custom port, put the built-in
+handler as the sole argument, for example `12345 stream tcp nowait - internal echo`.
+Built-in UDP services process one datagram per request. `dgram nowait` is
+treated as `wait`.
 
-## Examples
-- `inetd`
-- `inetd -d`
-- `inetd -c C:\Services\inetd.conf -v`
+External TCP programs are started with the connection relayed to their
+standard input and standard output/error. The program and each argument are
+passed as separate, correctly quoted Windows command-line arguments. External
+UDP services are not supported. The `user` field is accepted for
+`inetd.conf` compatibility but is not used to change Windows account context;
+services run as the account running `inetd`.
 
-Example configuration lines:
+Example:
+
 ```text
-echo       stream  tcp  nowait  root  internal
-daytime    dgram   udp  wait    root  internal
-sys_info   stream  tcp  nowait  root  C:\Windows\System32\hostname.exe
+echo stream tcp nowait - internal
+myservice stream tcp nowait - "C:\Program Files\My Service\service.exe" "--mode" "fast"
 ```
 
-## Notes
-- Administrator privileges are required.
-- The daemon binds to TCP/UDP services and dispatches work based on the configuration file.
-- `internal` services are handled by the program itself rather than an external executable.
+## Build
 
-## UNIX origin
-A classic Unix super-server from traditional `inetd`-based systems.
+Run `src\inetd\build.ps1`; the normal build installs `inetd.exe` to `bin\`.

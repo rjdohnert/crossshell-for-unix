@@ -29,8 +29,13 @@ last [options] [user ...]
 
 ## Notes
 - If no `.evtx` file is provided, the command queries the live Security and System event logs.
-- Administrator privileges may be required to read the Security log.
+- Administrator privileges may be required to read the Security log. Query
+  failures are reported and return a nonzero exit status if neither source can
+  be read.
 - Multiple user names can be provided to filter the output.
+- Logoff event 4647 is correlated using its subject logon ID when a target
+  logon ID is not present. Invalid event timestamps are skipped with a warning.
+- `-n` requires a positive integer; unknown options are errors.
 
 ## UNIX origin
 A traditional Unix login-history utility from BSD and System V environments.

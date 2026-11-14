@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [less] Compiling with clang++...
-clang++ -std=c++17 -O2 less.cpp -Wl,/subsystem:console -o less.exe
+clang++ -std=c++17 -O2 less.cpp less_options.cpp less_terminal.cpp less_engine.cpp less_app.cpp -Wl,/subsystem:console -o less.exe
 if errorlevel 1 (
     echo [less] Build failed.
     popd
@@ -22,10 +22,14 @@ if errorlevel 1 (
 
 echo [less] Build successful: less.exe
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y less.exe "..\..\bin\less.exe" >nul
-    echo [less] Installed to ..\..\bin\less.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+copy /y less.exe "..\..\bin\less.exe" >nul
+if errorlevel 1 (
+    echo [less] Install failed.
+    popd
+    exit /b 1
 )
+echo [less] Installed to ..\..\bin\less.exe
 
 :skip_install
 popd

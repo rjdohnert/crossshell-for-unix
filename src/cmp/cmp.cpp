@@ -29,32 +29,8 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <iostream>
-#include <fstream>
-#include <string>
-#include <string_view>
-#include <vector>
-#include <memory>
-#include <cstdint>
-#include <iomanip>
-#include <sstream>
-#include <cctype>
-#include <algorithm>
+#include "cmp_application.hpp"
 
-#ifdef _WIN32
-#include <io.h>
-#include <fcntl.h>
-#endif
-
-namespace CmpUtil {
-
-    // Program exit codes matching UNIX cmp standard
-#include "cmp_module_01_exitcode.inc"
-#include "cmp_module_02_options.inc"
-#include "cmp_module_03_ibytestream.inc"
-#include "cmp_module_04_chunkedstream.inc"
-#include "cmp_module_05_formatter.inc"
-#include "cmp_module_06_filecomparator.inc"
-#include "cmp_module_07_argparser.inc"
-#include "cmp_module_08_helpsystem.inc"
-#include "cmp_module_09_cmpapplication.inc"
+int main(int argc, char* argv[]) {
+    return CmpUtil::CmpApplication::execute(argc, argv);
+}

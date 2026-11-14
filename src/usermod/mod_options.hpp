@@ -16,6 +16,7 @@ struct ModOptions {
     std::optional<bool> lockAccount;            // true = lock, false = unlock
     std::optional<bool> passwordNeverExpires;
     std::optional<bool> mustChangePassword;
+    bool supplementaryGroupsSpecified = false;
     bool verbose = false;
     bool pipeMode = false;
     bool stdinPassword = false;

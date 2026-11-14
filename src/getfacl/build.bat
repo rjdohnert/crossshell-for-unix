@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [getfacl] Compiling with clang++...
-clang++ -std=c++17 -O2 getfacl.cpp -ladvapi32 -Wl,/subsystem:console -o getfacl.exe
+clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX getfacl.cpp app.cpp cli.cpp format.cpp win_acl.cpp -ladvapi32 -Wl,/subsystem:console -o getfacl.exe
 if errorlevel 1 (
     echo [getfacl] Build failed.
     popd
@@ -23,10 +23,14 @@ if errorlevel 1 (
 echo [getfacl] Build successful: getfacl.exe
 
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y getfacl.exe "..\..\bin\getfacl.exe" >nul
-    echo [getfacl] Installed to ..\..\bin\getfacl.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+copy /y getfacl.exe "..\..\bin\getfacl.exe" >nul
+if errorlevel 1 (
+    echo [getfacl] Installation to bin failed.
+    popd
+    exit /b 1
 )
+echo [getfacl] Installed to ..\..\bin\getfacl.exe
 
 :skip_install
 popd

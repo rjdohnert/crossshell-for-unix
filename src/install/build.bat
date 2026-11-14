@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [install] Compiling with clang++...
-clang++ -std=c++17 -O2 install.cpp -Wl,/subsystem:console -o install.exe
+clang++ -std=c++17 -O2 install.cpp install_engine.cpp install_matcher.cpp install_manual.cpp install_options.cpp install_reporter.cpp -Wl,/subsystem:console -o install.exe
 if errorlevel 1 (
     echo [install] Build failed.
     popd
@@ -23,10 +23,14 @@ if errorlevel 1 (
 echo [install] Build successful: install.exe
 
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y install.exe "..\..\bin\install.exe" >nul
-    echo [install] Installed to ..\..\bin\install.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+copy /y install.exe "..\..\bin\install.exe" >nul
+if errorlevel 1 (
+    echo [install] Failed to install executable to ..\..\bin\install.exe
+    popd
+    exit /b 1
 )
+echo [install] Installed to ..\..\bin\install.exe
 
 :skip_install
 popd

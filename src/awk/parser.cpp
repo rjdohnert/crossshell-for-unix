@@ -266,8 +266,22 @@ bool OptionParser::Parse(int argc, char* argv[], AwkOptions& opts, bool& exitEar
             opts.begin_action = argv[++i];
         } else if ((arg == "-E" || arg == "--end") && i + 1 < argc) {
             opts.end_action = argv[++i];
-        } else if (arg == "-H" || arg == "--headers") {
+        } else if (arg == "-H" || arg == "--headers" || arg == "--header") {
             opts.has_header = true;
+        } else if (arg == "--csv") {
+            opts.is_csv = true;
+            if (opts.fs == " ") opts.fs = ",";
+        } else if (arg == "--tsv") {
+            opts.fs = "\t";
+        } else if (arg == "-b" || arg == "--bytes") {
+            opts.raw_bytes = true;
+        } else if (arg == "--inplace" || arg.rfind("--inplace=", 0) == 0) {
+            opts.inplace_edit = true;
+            if (arg.rfind("--inplace=", 0) == 0) {
+                opts.inplace_ext = arg.substr(10);
+            }
+        } else if (arg == "--check" || arg == "--dry-run") {
+            opts.check_syntax = true;
         } else if (arg == "-j" || arg == "--json-only") {
             opts.json_only = true;
         } else if (arg == "-t" || arg == "--text-only") {

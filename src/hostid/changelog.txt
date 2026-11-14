@@ -1,0 +1,15 @@
+hostid changelog
+
+Improvements
+- Split identity generation, option parsing, reporting, and application logic
+  into separately compiled modules.
+- Prefer a stable hash of the Windows MachineGuid; use the computer name only
+  as a documented fallback instead of a network address.
+- Validate registry reads and identity encoding, and report identity failures.
+- Propagate standard-output and pipe write/flush/command failures.
+- Correct the help and documentation to describe the actual identifier source.
+- Add regression tests for hashing, output formats, argument validation, and pipes.
+- Validate the MachineGuid format and bound registry reads before hashing.
+- Apply invariant Unicode lowercase mapping to identity strings.
+- Make identity sources injectable and test malformed-value fallback and source failures.
+- Document that 32-bit IDs can collide and must not be used as security tokens.

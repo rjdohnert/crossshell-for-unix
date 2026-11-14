@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [hostid] Compiling with clang++...
-clang++ -std=c++17 -O2 hostid.cpp -lws2_32 -ladvapi32 -Wl,/subsystem:console -o hostid.exe
+clang++ -std=c++17 -O2 hostid.cpp hostid_app.cpp hostid_identity.cpp hostid_options.cpp hostid_reporter.cpp -ladvapi32 -Wl,/subsystem:console -o hostid.exe
 if errorlevel 1 (
     echo [hostid] Build failed.
     popd

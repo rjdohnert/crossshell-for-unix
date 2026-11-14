@@ -1,0 +1,18 @@
+================================================================================
+cmp - Change Log
+================================================================================
+
+v2.7.0 -- Modularization and input/error handling
+--------------------------------------------------------------------------------
+* Replaced concatenated .inc fragments with separately compiled stream,
+  formatter, parser, comparator, help, and application modules.
+* Validate byte limits and skip values completely, rejecting malformed,
+  overflowing, or partially parsed numbers.
+* Reject unknown long options and excess operands; support -- and -V.
+* Detect input stream read errors and report them with exit status 2 instead
+  of treating them as ordinary end-of-file.
+* Added PowerShell and Bash build scripts; normal Windows builds install
+  bin\cmp.exe. Updated the batch build to install the executable as well.
+* Added focused CLI regression tests and updated command documentation.
+
+================================================================================

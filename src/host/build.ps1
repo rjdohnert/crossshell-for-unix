@@ -19,7 +19,8 @@ try {
     }
 
     Write-Host "[host] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 host.cpp -ldnsapi -lws2_32 -Wl,/subsystem:console -o host.exe
+    $sources = @("host.cpp", "host_app.cpp", "host_options.cpp", "host_reporter.cpp", "host_resolver.cpp")
+    & clang++ -std=c++17 -O2 $sources -ldnsapi -lws2_32 "-Wl,/subsystem:console" -o host.exe
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[host] Build failed."
         exit $LASTEXITCODE

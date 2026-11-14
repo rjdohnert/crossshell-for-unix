@@ -1,37 +1,54 @@
 # cc
 
-## What it does
-
-Intelligent Clang/GCC compiler wrapper for Windows NT. Detects and delegates to an installed Clang or GCC backend even when it is not on the system `PATH`, then forwards all standard compiler flags through unchanged.
+`cc` is a Windows-native compiler driver that locates and launches an installed
+Clang or GCC compiler. It is a wrapper, not a compiler: compiler options and
+source files are forwarded to the selected backend.
 
 ## Usage
 
-- `cc [wrapper-options] [compiler-options] files...`
+```text
+cc [wrapper-options] [compiler-options] [files...]
+```
 
 ## Wrapper options
 
-- `--cc-compiler=<target>`: select backend — `clang`, `gcc`, or `auto` (default `auto`: prefers Clang, falls back to GCC)
-- `--cc-show-path`: print the detected compiler binary path and exit
-- `--cc-use-path=<path>`: force use of a specific compiler binary
-- `--cc-verbose`: print wrapper diagnostics and the executed command line
-- `--cc-dry-run`: locate the compiler and print the command without executing it
-- `--cc-help`, `-help`: display the help manual and exit
-- `--cc-version`: show wrapper version and exit
+- `--cc-compiler=auto|clang|gcc`: choose the backend. `auto` is the default;
+  it searches for Clang first, then GCC.
+- `--cc-use-path=PATH`: launch the compiler at this exact path instead of
+  searching for a backend. This takes precedence over `--cc-compiler`.
+- `--cc-show-path`: print the resolved compiler executable and exit.
+- `--cc-dry-run`: print the resolved compiler and quoted command line without
+  launching it.
+- `--cc-verbose`: print backend diagnostics and the command line being run.
+- `--cc-help`, `-help`: show the wrapper help.
+- `--cc-version`: show the wrapper version.
 
-All other options (`-Wall`, `-O2`, `-I`, `-L`, `-c`, `-o`, etc.) are forwarded directly to the underlying backend compiler.
+Arguments not recognized as wrapper options are passed to the compiler. This
+includes normal compiler options such as `-Wall`, `-O2`, `-I`, `-L`, `-c`, and
+`-o`.
 
-## Compiler search locations
+## Compiler discovery
 
-When the compiler is not on `PATH`, `cc` probes, in order:
+The wrapper searches `PATH` first. If that fails, it checks backend-specific
+environment variables and standard installation locations:
 
-- Visual Studio LLVM toolset (`%ProgramFiles%\Microsoft Visual Studio\...`)
-- Standalone LLVM Windows install (`%ProgramFiles%\LLVM\bin`)
-- MSYS2 subsystems (`C:\msys64\{clang64,ucrt64,mingw64}\bin`)
-- WinLibs / standalone MinGW (`C:\winlibs\bin`, `C:\mingw64\bin`)
-- Scoop shims (`%USERPROFILE%\scoop\apps\{llvm,gcc}\current\bin`)
-- Chocolatey tools (`%ProgramData%\chocolatey\bin`)
-- Legacy MinGW & TDM-GCC (`C:\MinGW\bin`, `C:\TDM-GCC-64\bin`)
-- Windows Registry App Paths (HKLM & HKCU)
+- Clang environment variables: `LLVM_HOME`, `CLANG_HOME`, `LLVM_PATH`.
+- GCC environment variables: `MINGW_HOME`, `GCC_HOME`, `MSYS2_HOME`.
+- LLVM registry install paths in HKLM and HKCU, including the 32-bit registry
+  view.
+- Visual Studio 2022 LLVM, standalone LLVM, and common MSYS2, WinLibs, MinGW,
+  TDM-GCC, Scoop, and Chocolatey locations.
+
+If no compiler can be found, provide `--cc-use-path=PATH` or install a
+supported compiler. When `--cc-compiler=auto` is selected, GCC is tried only
+after Clang discovery fails.
+
+## Execution
+
+The wrapper starts the compiler as a Windows process, forwards its standard
+input/output/error handles, and returns its exit status. Arguments are quoted
+for Windows process creation. For command lines longer than 32,000 characters,
+compiler arguments are written to a temporary response file.
 
 ## Examples
 
@@ -39,16 +56,24 @@ When the compiler is not on `PATH`, `cc` probes, in order:
 cc main.c -o main.exe
 cc --cc-compiler=gcc -O2 -Wall app.c -o app.exe
 cc --cc-show-path
-cc --cc-dry-run -c module.c
+cc --cc-use-path="C:\LLVM\bin\clang.exe" --cc-dry-run -c module.c
 ```
 
 ## Build
 
+Both build scripts install `cc.exe` into `bin` by default:
+
 ```text
-src\cc\build.bat             (auto-detects clang / cl / gcc, installs to bin\)
-src\cc\build.ps1             (same; -Clean, -NoInstall, -Compiler clang|cl|gcc)
+src\cc\build.bat
+src\cc\build.bat clean
+src\cc\build.bat --no-install
+
+src\cc\build.ps1
+src\cc\build.ps1 -Compiler clang
+src\cc\build.ps1 -Compiler cl -NoInstall
+src\cc\build.ps1 -Clean
 ```
 
-## UNIX origin
-
-Named for the traditional Unix `cc` compiler driver; this implementation is a Windows-native backend-detection wrapper rather than a compiler itself.
+The batch script automatically selects `clang`, `cl.exe`, or `gcc` from `PATH`.
+The PowerShell script supports `-Compiler auto|clang|cl|gcc`; `auto` uses the
+same preference order.

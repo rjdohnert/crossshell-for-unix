@@ -1,0 +1,17 @@
+groups changes
+==============
+
+- Replaced the include-fragment implementation with separate CLI, input,
+  query, application, and shared-type modules.
+- Switched to Unicode command-line arguments and strict option parsing;
+  malformed options and conflicting stdin operands now stop execution.
+- Added bounded UTF-8 pipeline input with BOM support, quoted first-field
+  parsing, NUL validation, line diagnostics, and read-error reporting.
+- Query failures and incomplete API results are no longer reported as success;
+  local/global buffers are released on every path and SID lookup errors surface.
+- Preserve same-named local and global groups, sort case-insensitively, and
+  make --quiet suppress diagnostics without hiding membership results.
+- Corrected documentation to describe actual local/global membership queries.
+- Updated build scripts to compile modules and install groups.exe into bin\;
+  the installer now verifies the executable is present.
+- Removed the obsolete groups .inc fragments.

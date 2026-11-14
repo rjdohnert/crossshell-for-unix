@@ -19,7 +19,15 @@ try {
     }
 
     Write-Host "[head] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 head.cpp -Wl,/subsystem:console -o head.exe
+    $sources = @(
+        "head.cpp",
+        "head_app.cpp",
+        "head_engine.cpp",
+        "head_options.cpp",
+        "head_reporter.cpp"
+    )
+    $arguments = @("-std=c++17", "-O2") + $sources + @("-Wl,/subsystem:console", "-o", "head.exe")
+    & clang++ @arguments
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[head] Build failed."
         exit $LASTEXITCODE

@@ -1,0 +1,20 @@
+usermod changes
+===============
+
+- Replaced permissive string conversions with strict UTF-8/UTF-16 conversion
+  and Unicode Windows command-line parsing.
+- Added bounded batch/password input, strict batch record validation, and
+  secure wiping of password buffers.
+- Rejected cleartext password command-line arguments and added hidden console
+  or redirected input through --stdin-password.
+- Preserved account flags when locking, unlocking, and updating password
+  expiration settings.
+- Added validation and explicit error reporting for account names, groups,
+  rename conflicts, NetAPI operations, and group membership rollback.
+- Made group replacement retain the built-in Users membership and report
+  incomplete rollback.
+- Hardened home-directory move validation and account metadata rollback.
+- Aligned command help and documentation with implemented local Windows
+  account behavior.
+- Linked Shell32, Userenv, and Ole32 in all usermod build scripts; normal
+  builds install usermod.exe to bin\, and the installer now requires it.

@@ -16,10 +16,10 @@ fi
 
 echo "[hostid] Compiling with clang++..."
 if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 hostid.cpp -lws2_32 -ladvapi32 -Wl,/subsystem:console -o hostid.exe
+    clang++ -std=c++17 -O2 hostid.cpp hostid_app.cpp hostid_identity.cpp hostid_options.cpp hostid_reporter.cpp -ladvapi32 -Wl,/subsystem:console -o hostid.exe
     TARGET="hostid.exe"
 else
-    clang++ -std=c++17 -O2 hostid.cpp -lws2_32 -ladvapi32 -o hostid
+    clang++ -std=c++17 -O2 hostid.cpp hostid_app.cpp hostid_identity.cpp hostid_options.cpp hostid_reporter.cpp -ladvapi32 -o hostid
     TARGET="hostid"
 fi
 

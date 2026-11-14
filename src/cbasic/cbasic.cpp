@@ -67,6 +67,11 @@ Standardized Section Index
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifdef _WIN32
+#include <wininet.h>
+#pragma comment(lib, "wininet.lib")
+#endif
+#include <unordered_set>
 #include "cbasic_common.hpp"
 #include "cbasic_lexer.hpp"
 #include "cbasic_array.hpp"
@@ -108,21 +113,32 @@ enum class OpCode {
     FILE_RANDOM_FIELD, FILE_RANDOM_GET, FILE_RANDOM_PUT,
     SET_ON_ERROR, RESUME_ERROR,
     CMD_CLS, CMD_LOCATE, CMD_COLOR, CMD_SCREEN, CMD_LINE, CMD_PSET, CMD_PLAY, CMD_SOUND,
+    CMD_SLEEP, SWAP_VARS, RANDOMIZE_RND,
+    CMD_STOP, CMD_TRON, CMD_TROFF,
+    CMD_WRITE, CMD_WRITE_FILE, LINE_INPUT, LINE_INPUT_FILE,
+    FN_HEX, FN_OCT, FN_FIX, FN_CINT, FN_LOF, CMD_KILL,
     ADD, SUB, MUL, DIV, INT_DIV, MODULO, POW, NEGATE,
     CMP_EQ, CMP_LT, CMP_GT, CMP_LE, CMP_GE, CMP_NE,
-    LOGICAL_AND, LOGICAL_OR, LOGICAL_NOT,
+    LOGICAL_AND, LOGICAL_OR, LOGICAL_NOT, LOGICAL_XOR,
     PRINT_VAL, PRINT_TAB, PRINT_TAB_STOP, PRINT_NEWLINE, PRINT_USING, INPUT,
     JUMP, JUMP_IF_FALSE, ON_GOTO, ON_GOSUB, CALL, RETURN,
-    FOR_INIT, FOR_NEXT,
+    FOR_INIT, FOR_NEXT, EXIT_FOR,
     READ_VAR, RESTORE_DATA, POKE_MEM,
     FN_SQRT, FN_ABS, FN_RND, FN_INT, FN_LEN, FN_POS, FN_PEEK, FN_USR, FN_INKEY, FN_ERR, FN_ERL, FN_EOF,
     FN_LEFT, FN_RIGHT, FN_MID, FN_CHR, FN_ASC, FN_VAL, FN_STR,
     FN_SIN, FN_COS, FN_TAN, FN_ATN, FN_LOG, FN_EXP, FN_SGN,
-    FN_INSTR, FN_UCASE, FN_LCASE, FN_LTRIM, FN_RTRIM, FN_STRING, FN_SPACE, FN_SPC,
+    FN_INSTR, FN_UCASE, FN_LCASE, FN_LTRIM, FN_RTRIM, FN_TRIM, FN_REPLACE, FN_JSON_GET,
+    FN_HTTP_GET, FN_HTTP_POST, FN_DICT_SET, FN_DICT_GET, FN_DICT_HAS, FN_DICT_KEYS,
+    FN_DB_OPEN, FN_DB_EXEC, FN_DB_QUERY, FN_DB_CLOSE,
+    FN_ZIP_PACK, FN_ZIP_UNPACK,
+    CMD_ZIP_PACK, CMD_ZIP_UNPACK,
+    FN_STRING, FN_SPACE, FN_SPC,
     FN_TIMER, FN_DATE, FN_TIME, FN_ERRSTR,
     RAISE_ERROR,
     SHOW_HELP, SHOW_VERSION, HALT
 };
+
+static std::string g_commandArgs = "";
 
 struct Instruction {
     OpCode op;
@@ -136,6 +152,17 @@ struct CompileTimeForLoop {
     std::string varName;
     size_t loopStartIp;
     size_t forInitIp;
+    std::vector<size_t> exitJumps;
+};
+
+struct CompileTimeWhileLoop {
+    size_t conditionIp;
+    size_t jumpIfFalseIp;
+};
+
+struct CompileTimeDoLoop {
+    size_t loopStartIp;
+    std::vector<size_t> exitJumps;
 };
 
 struct PendingOnJump {
@@ -167,7 +194,19 @@ class Compiler {
     std::vector<std::pair<size_t, int>> pendingJumps;
     std::vector<PendingOnJump> pendingOnJumps;
     std::vector<CompileTimeForLoop> forStack;
+    std::vector<CompileTimeWhileLoop> whileStack;
+    std::vector<CompileTimeDoLoop> doStack;
+    std::unordered_map<std::string, size_t> labelToIpMap;
+    std::vector<std::pair<size_t, std::string>> pendingLabelJumps;
+    std::vector<std::pair<size_t, std::string>> pendingLabelCalls;
     std::unordered_map<std::string, UserFunctionDefinition> userFunctions;
+    struct UserSubroutine {
+        std::string name;
+        std::vector<std::string> params;
+        bool isFunction = false;
+    };
+    std::unordered_map<std::string, UserSubroutine> userSubroutines;
+    std::vector<std::string> sourceLines;
     std::vector<std::string> compileErrors;
     int expressionDepth = 0;
     int powerDepth = 0;
@@ -219,9 +258,19 @@ class Compiler {
         code.push_back({op, Value(static_cast<double>(operand)), targetIp, currentSourceLine, {}});
     }
 
-    void reportCompileError(const std::string& message, int line = -1) {
+    void reportCompileError(const std::string& message, int line = -1, int col = -1) {
         if (line <= 0) line = currentSourceLine;
-        compileErrors.push_back("Compilation Error (line " + std::to_string(line) + "): " + message);
+        if (col <= 0 && current < tokens.size()) col = tokens[current].column;
+        if (col <= 0) col = 1;
+
+        std::string err = "Compilation Error (line " + std::to_string(line) + ", col " + std::to_string(col) + "): " + message;
+        if (line > 0 && static_cast<size_t>(line) <= sourceLines.size()) {
+            std::string src = sourceLines[line - 1];
+            err += "\n  " + std::to_string(line) + " | " + src + "\n";
+            err += "  " + std::string(std::to_string(line).length(), ' ') + " | "
+                + std::string(col > 1 ? col - 1 : 0, ' ') + "^";
+        }
+        compileErrors.push_back(err);
     }
 
     // Checked double->int conversion for compile-time values (line numbers,
@@ -362,6 +411,10 @@ class Compiler {
     }
 
     void parsePrimary() {
+        if (match(SyntaxTokenType::HASH)) {
+            parsePrimary();
+            return;
+        }
         if (match(SyntaxTokenType::LEFT_PAREN)) {
             parseExpression();
             match(SyntaxTokenType::RIGHT_PAREN);
@@ -394,7 +447,37 @@ class Compiler {
                 }
                 emit(OpCode::FN_INKEY);
             }
-            else if (id == "SQRT" || id == "ABS" || id == "RND" || id == "INT" || id == "LEN" || id == "POS" || id == "PEEK" || id == "USR" || id == "EOF") {
+            else if (id == "HEX$") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_HEX);
+            }
+            else if (id == "OCT$") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_OCT);
+            }
+            else if (id == "FIX") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_FIX);
+            }
+            else if (id == "CINT") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_CINT);
+            }
+            else if (id == "LOF") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_LOF);
+            }
+            else if (id == "SQRT" || id == "SQR" || id == "ABS" || id == "RND" || id == "INT" || id == "LEN" || id == "POS" || id == "PEEK" || id == "USR" || id == "EOF") {
                 if (match(SyntaxTokenType::LEFT_PAREN)) {
                     if (id == "POS") {
                         if (!check(SyntaxTokenType::RIGHT_PAREN)) {
@@ -425,7 +508,7 @@ class Compiler {
                         emit(OpCode::PUSH_VAL, 0.0);
                     }
                 }
-                if (id == "SQRT") emit(OpCode::FN_SQRT);
+                if (id == "SQRT" || id == "SQR") emit(OpCode::FN_SQRT);
                 else if (id == "ABS") emit(OpCode::FN_ABS);
                 else if (id == "RND") emit(OpCode::FN_RND);
                 else if (id == "INT") emit(OpCode::FN_INT);
@@ -512,20 +595,134 @@ class Compiler {
                 }
             }
             else if (id == "UCASE$" || id == "LCASE$" || id == "LTRIM$" || id == "RTRIM$" ||
-                     id == "SPACE$" || id == "SPC") {
+                     id == "TRIM$" || id == "SPACE$" || id == "SPC") {
                 match(SyntaxTokenType::LEFT_PAREN); parseExpression(); match(SyntaxTokenType::RIGHT_PAREN);
                 if (id == "UCASE$") emit(OpCode::FN_UCASE);
                 else if (id == "LCASE$") emit(OpCode::FN_LCASE);
                 else if (id == "LTRIM$") emit(OpCode::FN_LTRIM);
                 else if (id == "RTRIM$") emit(OpCode::FN_RTRIM);
+                else if (id == "TRIM$") emit(OpCode::FN_TRIM);
                 else if (id == "SPACE$") emit(OpCode::FN_SPACE);
                 else emit(OpCode::FN_SPC);
+            }
+            else if (id == "REPLACE$") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_REPLACE);
+            }
+            else if (id == "JSON_GET$" || id == "JSON_GET") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_JSON_GET);
+            }
+            else if (id == "HTTP_GET$" || id == "HTTP_GET") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_HTTP_GET);
+            }
+            else if (id == "HTTP_POST$" || id == "HTTP_POST") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_HTTP_POST);
+            }
+            else if (id == "DICT_SET$" || id == "DICT_SET") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_DICT_SET);
+            }
+            else if (id == "DICT_GET$" || id == "DICT_GET") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_DICT_GET);
+            }
+            else if (id == "DICT_HAS") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_DICT_HAS);
+            }
+            else if (id == "DICT_KEYS$" || id == "DICT_KEYS") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_DICT_KEYS);
+            }
+            else if (id == "DB_OPEN") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_DB_OPEN);
+            }
+            else if (id == "DB_EXEC") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_DB_EXEC);
+            }
+            else if (id == "DB_QUERY$" || id == "DB_QUERY") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_DB_QUERY);
+            }
+            else if (id == "DB_CLOSE") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_DB_CLOSE);
+            }
+            else if (id == "ZIP_PACK") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_ZIP_PACK);
+            }
+            else if (id == "ZIP_UNPACK") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_ZIP_UNPACK);
             }
             else if (id == "STRING$") {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression(); match(SyntaxTokenType::COMMA); parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_STRING);
+            }
+            else if (id == "COMMAND$" || id == "COMMAND") {
+                if (match(SyntaxTokenType::LEFT_PAREN)) match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::PUSH_VAL, g_commandArgs);
+            }
+            else if (userSubroutines.count(id) && userSubroutines[id].isFunction) {
+                int argc = 0;
+                match(SyntaxTokenType::LEFT_PAREN);
+                if (!check(SyntaxTokenType::RIGHT_PAREN)) {
+                    do {
+                        parseExpression();
+                        argc++;
+                    } while (match(SyntaxTokenType::COMMA));
+                }
+                match(SyntaxTokenType::RIGHT_PAREN);
+                pendingLabelCalls.push_back({code.size(), id});
+                emit(OpCode::CALL, 0.0, -1);
             }
             // --- System / time / error functions (no arguments) ---
             else if (id == "TIMER" || id == "DATE$" || id == "TIME$" || id == "ERR$") {
@@ -606,9 +803,14 @@ class Compiler {
         while (match(SyntaxTokenType::AND)) { parseComparison(); emit(OpCode::LOGICAL_AND); }
     }
 
-    void parseLogicalOr() {
+    void parseLogicalXor() {
         parseLogicalAnd();
-        while (match(SyntaxTokenType::OR)) { parseLogicalAnd(); emit(OpCode::LOGICAL_OR); }
+        while (match(SyntaxTokenType::XOR)) { parseLogicalAnd(); emit(OpCode::LOGICAL_XOR); }
+    }
+
+    void parseLogicalOr() {
+        parseLogicalXor();
+        while (match(SyntaxTokenType::OR)) { parseLogicalXor(); emit(OpCode::LOGICAL_OR); }
     }
 
     void parseExpression() {
@@ -626,6 +828,10 @@ class Compiler {
             if (lineNum >= 0) {
                 lineNumberToIpMap[lineNum] = code.size();
             }
+        }
+
+        if (check(SyntaxTokenType::NEWLINE) || check(SyntaxTokenType::COLON) || check(SyntaxTokenType::END_OF_FILE)) {
+            return;
         }
 
         if (match(SyntaxTokenType::HELP)) emit(OpCode::SHOW_HELP);
@@ -818,8 +1024,236 @@ class Compiler {
             emit(OpCode::FILE_INPUT, 0.0, static_cast<int>(targets.size()));
             code.back().targets = std::move(targets);
         }
+        else if (match(SyntaxTokenType::STOP)) {
+            emit(OpCode::CMD_STOP);
+        }
+        else if (match(SyntaxTokenType::TRON)) {
+            emit(OpCode::CMD_TRON);
+        }
+        else if (match(SyntaxTokenType::TROFF)) {
+            emit(OpCode::CMD_TROFF);
+        }
+        else if (match(SyntaxTokenType::DO)) {
+            size_t loopStart = code.size();
+            doStack.push_back({loopStart, {}});
+            if (match(SyntaxTokenType::WHILE)) {
+                parseExpression();
+                size_t jf = code.size();
+                emit(OpCode::JUMP_IF_FALSE, 0.0, -1);
+                doStack.back().exitJumps.push_back(jf);
+            } else if (match(SyntaxTokenType::UNTIL)) {
+                parseExpression();
+                emit(OpCode::LOGICAL_NOT);
+                size_t jf = code.size();
+                emit(OpCode::JUMP_IF_FALSE, 0.0, -1);
+                doStack.back().exitJumps.push_back(jf);
+            }
+        }
+        else if (match(SyntaxTokenType::LOOP)) {
+            if (doStack.empty()) {
+                reportCompileError("LOOP without matching DO.");
+                return;
+            }
+            auto loop = doStack.back();
+            doStack.pop_back();
+            if (match(SyntaxTokenType::WHILE)) {
+                parseExpression();
+                size_t jf = code.size();
+                emit(OpCode::JUMP_IF_FALSE, 0.0, -1);
+                emit(OpCode::JUMP, 0.0, static_cast<int>(loop.loopStartIp));
+                code[jf].targetIp = static_cast<int>(code.size());
+            } else if (match(SyntaxTokenType::UNTIL)) {
+                parseExpression();
+                emit(OpCode::LOGICAL_NOT);
+                size_t jf = code.size();
+                emit(OpCode::JUMP_IF_FALSE, 0.0, -1);
+                emit(OpCode::JUMP, 0.0, static_cast<int>(loop.loopStartIp));
+                code[jf].targetIp = static_cast<int>(code.size());
+            } else {
+                emit(OpCode::JUMP, 0.0, static_cast<int>(loop.loopStartIp));
+            }
+            for (size_t exitIp : loop.exitJumps) {
+                code[exitIp].targetIp = static_cast<int>(code.size());
+            }
+        }
+        else if (match(SyntaxTokenType::WRITE)) {
+            int itemCount = 0;
+            if (!check(SyntaxTokenType::NEWLINE) && !check(SyntaxTokenType::COLON) && !check(SyntaxTokenType::END_OF_FILE)) {
+                do {
+                    parseExpression();
+                    itemCount++;
+                } while (match(SyntaxTokenType::COMMA) || match(SyntaxTokenType::SEMICOLON));
+            }
+            emit(OpCode::CMD_WRITE, static_cast<double>(itemCount));
+        }
+        else if (match(SyntaxTokenType::WRITE_FILE)) {
+            parseExpression(); // channel
+            match(SyntaxTokenType::COMMA);
+            int itemCount = 0;
+            if (!check(SyntaxTokenType::NEWLINE) && !check(SyntaxTokenType::COLON) && !check(SyntaxTokenType::END_OF_FILE)) {
+                do {
+                    parseExpression();
+                    itemCount++;
+                } while (match(SyntaxTokenType::COMMA) || match(SyntaxTokenType::SEMICOLON));
+            }
+            emit(OpCode::CMD_WRITE_FILE, static_cast<double>(itemCount));
+        }
+        else if (match(SyntaxTokenType::LINE)) {
+            if (match(SyntaxTokenType::INPUT_FILE)) {
+                parseExpression(); // channel
+                match(SyntaxTokenType::COMMA);
+                if (!check(SyntaxTokenType::IDENTIFIER)) {
+                    reportCompileError("LINE INPUT# requires a string variable.");
+                    return;
+                }
+                std::string varName = advance().lexeme;
+                emit(OpCode::LINE_INPUT_FILE, getSymbolIndex(varName));
+            } else if (match(SyntaxTokenType::INPUT)) {
+                bool promptProvided = false;
+                if (check(SyntaxTokenType::STRING)) {
+                    emit(OpCode::PUSH_VAL, advance().value);
+                    promptProvided = true;
+                    if (match(SyntaxTokenType::SEMICOLON) || match(SyntaxTokenType::COMMA)) {}
+                }
+                if (!check(SyntaxTokenType::IDENTIFIER)) {
+                    reportCompileError("LINE INPUT requires a string variable.");
+                    return;
+                }
+                std::string varName = advance().lexeme;
+                emit(OpCode::LINE_INPUT, getSymbolIndex(varName), promptProvided ? 1 : 0);
+            } else {
+                // graphics LINE
+                parseExpression();
+                if (!match(SyntaxTokenType::MINUS)) reportCompileError("LINE requires (x1,y1)-(x2,y2).");
+                parseExpression();
+                int argc = 2;
+                if (match(SyntaxTokenType::COMMA)) {
+                    parseExpression();
+                    argc = 3;
+                    if (match(SyntaxTokenType::COMMA)) {
+                        parseExpression();
+                        argc = 4;
+                    }
+                }
+                emit(OpCode::CMD_LINE, 0.0, argc);
+            }
+        }
         else if (match(SyntaxTokenType::CLS)) {
             emit(OpCode::CMD_CLS);
+        }
+        else if (match(SyntaxTokenType::SLEEP)) {
+            if (check(SyntaxTokenType::NEWLINE) || check(SyntaxTokenType::COLON) || check(SyntaxTokenType::ELSE) || check(SyntaxTokenType::END_OF_FILE)) {
+                emit(OpCode::PUSH_VAL, 1.0);
+            } else {
+                parseExpression();
+            }
+            emit(OpCode::CMD_SLEEP);
+        }
+        else if (match(SyntaxTokenType::SWAP)) {
+            if (!check(SyntaxTokenType::IDENTIFIER)) {
+                reportCompileError("SWAP requires two variable names separated by a comma.");
+                return;
+            }
+            std::string v1 = advance().lexeme;
+            if (!match(SyntaxTokenType::COMMA) || !check(SyntaxTokenType::IDENTIFIER)) {
+                reportCompileError("SWAP requires two variable names separated by a comma.");
+                return;
+            }
+            std::string v2 = advance().lexeme;
+            emit(OpCode::SWAP_VARS, getSymbolIndex(v1), getSymbolIndex(v2));
+        }
+        else if (match(SyntaxTokenType::RANDOMIZE)) {
+            if (check(SyntaxTokenType::NEWLINE) || check(SyntaxTokenType::COLON) || check(SyntaxTokenType::ELSE) || check(SyntaxTokenType::END_OF_FILE)) {
+                emit(OpCode::PUSH_VAL, 0.0);
+            } else {
+                parseExpression();
+            }
+            emit(OpCode::RANDOMIZE_RND);
+        }
+        else if (match(SyntaxTokenType::DICT_SET)) {
+            if (!check(SyntaxTokenType::IDENTIFIER)) {
+                reportCompileError("DICT_SET requires a string variable name.");
+                return;
+            }
+            std::string varName = advance().lexeme;
+            int varIdx = getSymbolIndex(varName);
+            if (!match(SyntaxTokenType::COMMA)) {
+                reportCompileError("DICT_SET requires comma after variable name.");
+                return;
+            }
+            emit(OpCode::LOAD_VAR, varIdx);
+            parseExpression();
+            if (!match(SyntaxTokenType::COMMA)) {
+                reportCompileError("DICT_SET requires key and value separated by comma.");
+                return;
+            }
+            parseExpression();
+            emit(OpCode::FN_DICT_SET);
+            emit(OpCode::STORE_VAR, varIdx);
+        }
+        else if (check(SyntaxTokenType::IDENTIFIER) && (peek().lexeme == "ZIP_PACK" || peek().lexeme == "ZIP_PACK$") && 
+                 (current + 1 < tokens.size() && tokens[current + 1].type != SyntaxTokenType::EQUAL && tokens[current + 1].type != SyntaxTokenType::LEFT_PAREN)) {
+            advance();
+            parseExpression();
+            if (!match(SyntaxTokenType::COMMA)) {
+                reportCompileError("ZIP_PACK requires archive and source path separated by comma.");
+                return;
+            }
+            parseExpression();
+            emit(OpCode::CMD_ZIP_PACK);
+        }
+        else if (check(SyntaxTokenType::IDENTIFIER) && (peek().lexeme == "ZIP_UNPACK" || peek().lexeme == "ZIP_UNPACK$") && 
+                 (current + 1 < tokens.size() && tokens[current + 1].type != SyntaxTokenType::EQUAL && tokens[current + 1].type != SyntaxTokenType::LEFT_PAREN)) {
+            advance();
+            parseExpression();
+            if (!match(SyntaxTokenType::COMMA)) {
+                reportCompileError("ZIP_UNPACK requires archive and destination directory separated by comma.");
+                return;
+            }
+            parseExpression();
+            emit(OpCode::CMD_ZIP_UNPACK);
+        }
+        else if (match(SyntaxTokenType::WHILE)) {
+            size_t condIp = code.size();
+            parseExpression();
+            size_t jumpIfFalseIp = code.size();
+            emit(OpCode::JUMP_IF_FALSE, 0.0, -1);
+            whileStack.push_back({condIp, jumpIfFalseIp});
+        }
+        else if (match(SyntaxTokenType::WEND)) {
+            if (whileStack.empty()) {
+                reportCompileError("WEND without matching WHILE.");
+                return;
+            }
+            auto loop = whileStack.back();
+            whileStack.pop_back();
+            emit(OpCode::JUMP, 0.0, static_cast<int>(loop.conditionIp));
+            code[loop.jumpIfFalseIp].targetIp = static_cast<int>(code.size());
+        }
+        else if (match(SyntaxTokenType::EXIT)) {
+            if (match(SyntaxTokenType::FOR)) {
+                if (forStack.empty()) {
+                    reportCompileError("EXIT FOR outside of matching FOR loop.");
+                    return;
+                }
+                forStack.back().exitJumps.push_back(code.size());
+                emit(OpCode::EXIT_FOR, 0.0, -1);
+            } else if (match(SyntaxTokenType::DO)) {
+                if (doStack.empty()) {
+                    reportCompileError("EXIT DO outside of matching DO loop.");
+                    return;
+                }
+                size_t j = code.size();
+                emit(OpCode::JUMP, 0.0, -1);
+                doStack.back().exitJumps.push_back(j);
+            } else if (match(SyntaxTokenType::SUB)) {
+                emit(OpCode::RETURN);
+            } else if (match(SyntaxTokenType::FUNCTION)) {
+                emit(OpCode::RETURN);
+            } else {
+                reportCompileError("Expected FOR, DO, SUB, or FUNCTION after EXIT.");
+                return;
+            }
         }
         else if (match(SyntaxTokenType::LOCATE)) {
             parseExpression();
@@ -1014,6 +1448,130 @@ class Compiler {
             parseExpression();
             emit(OpCode::RAISE_ERROR);
         }
+        else if (check(SyntaxTokenType::IDENTIFIER) && peek(1).type == SyntaxTokenType::COLON) {
+            std::string labelName = advance().lexeme;
+            advance(); // consume ':'
+            labelToIpMap[labelName] = code.size();
+        }
+        else if (check(SyntaxTokenType::IDENTIFIER) && peek().lexeme == "KILL") {
+            advance();
+            parseExpression();
+            emit(OpCode::CMD_KILL);
+        }
+        else if (match(SyntaxTokenType::SUB)) {
+            if (!check(SyntaxTokenType::IDENTIFIER)) {
+                reportCompileError("SUB requires a procedure name.");
+                return;
+            }
+            std::string subName = advance().lexeme;
+            std::vector<std::string> params;
+            if (match(SyntaxTokenType::LEFT_PAREN)) {
+                if (!check(SyntaxTokenType::RIGHT_PAREN)) {
+                    do {
+                        if (check(SyntaxTokenType::IDENTIFIER)) params.push_back(advance().lexeme);
+                        else reportCompileError("Expected parameter name in SUB " + subName);
+                    } while (match(SyntaxTokenType::COMMA));
+                }
+                match(SyntaxTokenType::RIGHT_PAREN);
+            }
+            size_t jumpOverIp = code.size();
+            emit(OpCode::JUMP, 0.0, -1);
+            labelToIpMap[subName] = code.size();
+            userSubroutines[subName] = {subName, params, false};
+            for (int i = static_cast<int>(params.size()) - 1; i >= 0; --i) {
+                emit(OpCode::STORE_VAR, getSymbolIndex(params[i]));
+            }
+            while (!isAtEnd()) {
+                while (match(SyntaxTokenType::NEWLINE) || match(SyntaxTokenType::COLON));
+                if (isAtEnd()) break;
+                if (check(SyntaxTokenType::NUMBER)) {
+                    if (peek(1).type == SyntaxTokenType::END && peek(2).type == SyntaxTokenType::SUB) {
+                        advance(); advance(); advance();
+                        break;
+                    }
+                }
+                if (check(SyntaxTokenType::END) && peek(1).type == SyntaxTokenType::SUB) {
+                    advance(); advance();
+                    break;
+                }
+                parseStatement();
+            }
+            emit(OpCode::RETURN);
+            code[jumpOverIp].targetIp = static_cast<int>(code.size());
+        }
+        else if (match(SyntaxTokenType::FUNCTION)) {
+            if (!check(SyntaxTokenType::IDENTIFIER)) {
+                reportCompileError("FUNCTION requires a function name.");
+                return;
+            }
+            std::string funcName = advance().lexeme;
+            std::vector<std::string> params;
+            if (match(SyntaxTokenType::LEFT_PAREN)) {
+                if (!check(SyntaxTokenType::RIGHT_PAREN)) {
+                    do {
+                        if (check(SyntaxTokenType::IDENTIFIER)) params.push_back(advance().lexeme);
+                        else reportCompileError("Expected parameter name in FUNCTION " + funcName);
+                    } while (match(SyntaxTokenType::COMMA));
+                }
+                match(SyntaxTokenType::RIGHT_PAREN);
+            }
+            size_t jumpOverIp = code.size();
+            emit(OpCode::JUMP, 0.0, -1);
+            labelToIpMap[funcName] = code.size();
+            userSubroutines[funcName] = {funcName, params, true};
+            for (int i = static_cast<int>(params.size()) - 1; i >= 0; --i) {
+                emit(OpCode::STORE_VAR, getSymbolIndex(params[i]));
+            }
+            while (!isAtEnd()) {
+                while (match(SyntaxTokenType::NEWLINE) || match(SyntaxTokenType::COLON));
+                if (isAtEnd()) break;
+                if (check(SyntaxTokenType::NUMBER)) {
+                    if (peek(1).type == SyntaxTokenType::END && peek(2).type == SyntaxTokenType::FUNCTION) {
+                        advance(); advance(); advance();
+                        break;
+                    }
+                }
+                if (check(SyntaxTokenType::END) && peek(1).type == SyntaxTokenType::FUNCTION) {
+                    advance(); advance();
+                    break;
+                }
+                parseStatement();
+            }
+            emit(OpCode::LOAD_VAR, getSymbolIndex(funcName));
+            emit(OpCode::RETURN);
+            code[jumpOverIp].targetIp = static_cast<int>(code.size());
+        }
+        else if (match(SyntaxTokenType::CALL)) {
+            if (!check(SyntaxTokenType::IDENTIFIER)) {
+                reportCompileError("CALL requires a procedure name.");
+                return;
+            }
+            std::string target = advance().lexeme;
+            int argc = 0;
+            if (match(SyntaxTokenType::LEFT_PAREN)) {
+                if (!check(SyntaxTokenType::RIGHT_PAREN)) {
+                    do {
+                        parseExpression();
+                        argc++;
+                    } while (match(SyntaxTokenType::COMMA));
+                }
+                match(SyntaxTokenType::RIGHT_PAREN);
+            }
+            pendingLabelCalls.push_back({code.size(), target});
+            emit(OpCode::CALL, 0.0, -1);
+        }
+        else if (check(SyntaxTokenType::IDENTIFIER) && userSubroutines.count(peek().lexeme) && !userSubroutines[peek().lexeme].isFunction) {
+            std::string subName = advance().lexeme;
+            int argc = 0;
+            if (!check(SyntaxTokenType::NEWLINE) && !check(SyntaxTokenType::COLON) && !check(SyntaxTokenType::END_OF_FILE)) {
+                do {
+                    parseExpression();
+                    argc++;
+                } while (match(SyntaxTokenType::COMMA));
+            }
+            pendingLabelCalls.push_back({code.size(), subName});
+            emit(OpCode::CALL, 0.0, -1);
+        }
         else if (match(SyntaxTokenType::LET) || check(SyntaxTokenType::IDENTIFIER)) {
             bool hadLet = false;
             if (check(SyntaxTokenType::LET)) {
@@ -1084,6 +1642,10 @@ class Compiler {
                     pendingJumps.push_back({code.size(), targetLine});
                     emit(OpCode::JUMP, 0.0, -1);
                 }
+            } else if (check(SyntaxTokenType::IDENTIFIER)) {
+                std::string targetLabel = advance().lexeme;
+                pendingLabelJumps.push_back({code.size(), targetLabel});
+                emit(OpCode::JUMP, 0.0, -1);
             }
         }
         else if (match(SyntaxTokenType::GOSUB)) {
@@ -1093,6 +1655,10 @@ class Compiler {
                     pendingJumps.push_back({code.size(), targetLine});
                     emit(OpCode::CALL, 0.0, -1);
                 }
+            } else if (check(SyntaxTokenType::IDENTIFIER)) {
+                std::string targetLabel = advance().lexeme;
+                pendingLabelCalls.push_back({code.size(), targetLabel});
+                emit(OpCode::CALL, 0.0, -1);
             }
         }
         else if (match(SyntaxTokenType::ON)) {
@@ -1188,6 +1754,9 @@ class Compiler {
 
                 emit(OpCode::FOR_NEXT, getSymbolIndex(loop.varName), static_cast<int>(loop.loopStartIp));
                 code[loop.forInitIp].targetIp = static_cast<int>(code.size());
+                for (size_t exitIp : loop.exitJumps) {
+                    code[exitIp].targetIp = static_cast<int>(code.size());
+                }
             } else {
                 const auto& loop = forStack.back();
                 if (loop.varName != varName) {
@@ -1198,6 +1767,9 @@ class Compiler {
 
                     emit(OpCode::FOR_NEXT, getSymbolIndex(varName), static_cast<int>(matchedLoop.loopStartIp));
                     code[matchedLoop.forInitIp].targetIp = static_cast<int>(code.size());
+                    for (size_t exitIp : matchedLoop.exitJumps) {
+                        code[exitIp].targetIp = static_cast<int>(code.size());
+                    }
                 }
             }
         }
@@ -1265,13 +1837,34 @@ class Compiler {
         else if (match(SyntaxTokenType::ELSE)) {
             // Ignore stray ELSE tokens so the parser always advances.
         }
-        else if (match(SyntaxTokenType::END)) emit(OpCode::HALT);
+        else if (match(SyntaxTokenType::END)) {
+            if (match(SyntaxTokenType::SUB) || match(SyntaxTokenType::FUNCTION)) {
+                // Ignore stray END SUB or END FUNCTION
+            } else {
+                emit(OpCode::HALT);
+            }
+        }
+        else {
+            reportCompileError("Unexpected token '" + peek().lexeme + "'.");
+            advance();
+        }
     }
 
 public:
-    Compiler(std::vector<Token> tok) : tokens(std::move(tok)) {}
+    Compiler(std::vector<Token> tok, std::string rawSource = "") : tokens(std::move(tok)) {
+        std::stringstream ss(rawSource);
+        std::string l;
+        while (std::getline(ss, l)) sourceLines.push_back(l);
+    }
 
     std::tuple<std::vector<Instruction>, std::vector<Value>, std::vector<std::string>> compile() {
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (tokens[i].type == SyntaxTokenType::SUB && i + 1 < tokens.size() && tokens[i+1].type == SyntaxTokenType::IDENTIFIER) {
+                userSubroutines[tokens[i+1].lexeme] = {tokens[i+1].lexeme, {}, false};
+            } else if (tokens[i].type == SyntaxTokenType::FUNCTION && i + 1 < tokens.size() && tokens[i+1].type == SyntaxTokenType::IDENTIFIER) {
+                userSubroutines[tokens[i+1].lexeme] = {tokens[i+1].lexeme, {}, true};
+            }
+        }
         while (!isAtEnd()) {
             while (match(SyntaxTokenType::NEWLINE) || match(SyntaxTokenType::COLON));
             if (isAtEnd()) break;
@@ -1308,6 +1901,24 @@ public:
                 code[onJump.instructionIndex].targets[onJump.tableIndex] = static_cast<int>(lineNumberToIpMap[onJump.targetLine]);
             } else {
                 printErrorLine("Compilation Error: Line number " + std::to_string(onJump.targetLine) + " in ON statement not found.");
+                compileError = true;
+            }
+        }
+
+        for (const auto& plj : pendingLabelJumps) {
+            if (labelToIpMap.count(plj.second)) {
+                code[plj.first].targetIp = static_cast<int>(labelToIpMap[plj.second]);
+            } else {
+                printErrorLine("Compilation Error: Label '" + plj.second + "' not found.");
+                compileError = true;
+            }
+        }
+
+        for (const auto& plc : pendingLabelCalls) {
+            if (labelToIpMap.count(plc.second)) {
+                code[plc.first].targetIp = static_cast<int>(labelToIpMap[plc.second]);
+            } else {
+                printErrorLine("Compilation Error: Label '" + plc.second + "' not found.");
                 compileError = true;
             }
         }
@@ -1359,6 +1970,24 @@ void dumpBytecode(const std::vector<Instruction>& code, const std::vector<Value>
             case OpCode::CMD_PSET: std::cout << "CMD_PSET argc=" << inst.targetIp; break;
             case OpCode::CMD_PLAY: std::cout << "CMD_PLAY"; break;
             case OpCode::CMD_SOUND: std::cout << "CMD_SOUND"; break;
+            case OpCode::CMD_SLEEP: std::cout << "CMD_SLEEP"; break;
+            case OpCode::CMD_STOP: std::cout << "CMD_STOP"; break;
+            case OpCode::CMD_TRON: std::cout << "CMD_TRON"; break;
+            case OpCode::CMD_TROFF: std::cout << "CMD_TROFF"; break;
+            case OpCode::CMD_WRITE: std::cout << "CMD_WRITE"; break;
+            case OpCode::CMD_WRITE_FILE: std::cout << "CMD_WRITE_FILE"; break;
+            case OpCode::LINE_INPUT: std::cout << "LINE_INPUT"; break;
+            case OpCode::LINE_INPUT_FILE: std::cout << "LINE_INPUT_FILE"; break;
+            case OpCode::FN_HEX: std::cout << "FN_HEX"; break;
+            case OpCode::FN_OCT: std::cout << "FN_OCT"; break;
+            case OpCode::FN_FIX: std::cout << "FN_FIX"; break;
+            case OpCode::FN_CINT: std::cout << "FN_CINT"; break;
+            case OpCode::FN_LOF: std::cout << "FN_LOF"; break;
+            case OpCode::CMD_KILL: std::cout << "CMD_KILL"; break;
+            case OpCode::SWAP_VARS: std::cout << "SWAP_VARS " << getSym(inst.operand) << " <-> " << (inst.targetIp >= 0 && inst.targetIp < static_cast<int>(symbolTable.size()) ? symbolTable[inst.targetIp] : "?"); break;
+            case OpCode::RANDOMIZE_RND: std::cout << "RANDOMIZE_RND"; break;
+            case OpCode::LOGICAL_XOR: std::cout << "LOGICAL_XOR"; break;
+            case OpCode::EXIT_FOR: std::cout << "EXIT_FOR -> " << inst.targetIp; break;
             case OpCode::ADD: std::cout << "ADD"; break;
             case OpCode::SUB: std::cout << "SUB"; break;
             case OpCode::MUL: std::cout << "MUL"; break;
@@ -1434,6 +2063,23 @@ void dumpBytecode(const std::vector<Instruction>& code, const std::vector<Value>
             case OpCode::FN_LCASE: std::cout << "FN_LCASE"; break;
             case OpCode::FN_LTRIM: std::cout << "FN_LTRIM"; break;
             case OpCode::FN_RTRIM: std::cout << "FN_RTRIM"; break;
+            case OpCode::FN_TRIM: std::cout << "FN_TRIM"; break;
+            case OpCode::FN_REPLACE: std::cout << "FN_REPLACE"; break;
+            case OpCode::FN_JSON_GET: std::cout << "FN_JSON_GET"; break;
+            case OpCode::FN_HTTP_GET: std::cout << "FN_HTTP_GET"; break;
+            case OpCode::FN_HTTP_POST: std::cout << "FN_HTTP_POST"; break;
+            case OpCode::FN_DICT_SET: std::cout << "FN_DICT_SET"; break;
+            case OpCode::FN_DICT_GET: std::cout << "FN_DICT_GET"; break;
+            case OpCode::FN_DICT_HAS: std::cout << "FN_DICT_HAS"; break;
+            case OpCode::FN_DICT_KEYS: std::cout << "FN_DICT_KEYS"; break;
+            case OpCode::FN_DB_OPEN: std::cout << "FN_DB_OPEN"; break;
+            case OpCode::FN_DB_EXEC: std::cout << "FN_DB_EXEC"; break;
+            case OpCode::FN_DB_QUERY: std::cout << "FN_DB_QUERY"; break;
+            case OpCode::FN_DB_CLOSE: std::cout << "FN_DB_CLOSE"; break;
+            case OpCode::FN_ZIP_PACK: std::cout << "FN_ZIP_PACK"; break;
+            case OpCode::FN_ZIP_UNPACK: std::cout << "FN_ZIP_UNPACK"; break;
+            case OpCode::CMD_ZIP_PACK: std::cout << "CMD_ZIP_PACK"; break;
+            case OpCode::CMD_ZIP_UNPACK: std::cout << "CMD_ZIP_UNPACK"; break;
             case OpCode::FN_STRING: std::cout << "FN_STRING"; break;
             case OpCode::FN_SPACE: std::cout << "FN_SPACE"; break;
             case OpCode::FN_SPC: std::cout << "FN_SPC"; break;
@@ -1502,6 +2148,856 @@ struct CsvField {
     bool quoted = false;
 };
 
+static std::string extractJsonKey(const std::string& json, const std::string& key) {
+    std::string needle = "\"" + key + "\"";
+    size_t kPos = json.find(needle);
+    if (kPos == std::string::npos) return "";
+    size_t colon = json.find(':', kPos + needle.length());
+    if (colon == std::string::npos) return "";
+    size_t valStart = json.find_first_not_of(" \t\r\n", colon + 1);
+    if (valStart == std::string::npos) return "";
+
+    char first = json[valStart];
+    if (first == '"') {
+        std::string res;
+        for (size_t i = valStart + 1; i < json.length(); ++i) {
+            if (json[i] == '\\' && i + 1 < json.length()) {
+                res += json[++i];
+            } else if (json[i] == '"') {
+                return res;
+            } else {
+                res += json[i];
+            }
+        }
+        return res;
+    } else if (first == '{' || first == '[') {
+        char openChar = first;
+        char closeChar = (openChar == '{') ? '}' : ']';
+        int depth = 0;
+        bool inStr = false;
+        for (size_t i = valStart; i < json.length(); ++i) {
+            char ch = json[i];
+            if (ch == '\\' && inStr && i + 1 < json.length()) { i++; continue; }
+            if (ch == '"') inStr = !inStr;
+            else if (!inStr) {
+                if (ch == openChar) depth++;
+                else if (ch == closeChar) {
+                    depth--;
+                    if (depth == 0) return json.substr(valStart, i - valStart + 1);
+                }
+            }
+        }
+        return "";
+    } else {
+        size_t end = json.find_first_of(",}] \t\r\n", valStart);
+        if (end == std::string::npos) end = json.length();
+        return json.substr(valStart, end - valStart);
+    }
+}
+
+static std::string escapeJsonString(const std::string& s) {
+    std::string res = "\"";
+    for (char c : s) {
+        if (c == '"') res += "\\\"";
+        else if (c == '\\') res += "\\\\";
+        else if (c == '\n') res += "\\n";
+        else if (c == '\r') res += "\\r";
+        else if (c == '\t') res += "\\t";
+        else res += c;
+    }
+    res += "\"";
+    return res;
+}
+
+static std::vector<std::pair<std::string, std::string>> parseJsonObject(const std::string& json) {
+    std::vector<std::pair<std::string, std::string>> pairs;
+    size_t i = json.find('{');
+    if (i == std::string::npos) return pairs;
+    i++;
+    while (i < json.size()) {
+        while (i < json.size() && (std::isspace(static_cast<unsigned char>(json[i])) || json[i] == ',')) i++;
+        if (i >= json.size() || json[i] == '}') break;
+        if (json[i] != '"') {
+            i++;
+            continue;
+        }
+        std::string key;
+        i++;
+        while (i < json.size()) {
+            if (json[i] == '\\' && i + 1 < json.size()) { key += json[++i]; i++; }
+            else if (json[i] == '"') { i++; break; }
+            else { key += json[i++]; }
+        }
+        while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) i++;
+        if (i < json.size() && json[i] == ':') i++;
+        while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) i++;
+        if (i >= json.size()) break;
+        std::string val;
+        if (json[i] == '"') {
+            size_t start = i;
+            i++;
+            while (i < json.size()) {
+                if (json[i] == '\\' && i + 1 < json.size()) i += 2;
+                else if (json[i] == '"') { i++; break; }
+                else i++;
+            }
+            val = json.substr(start, i - start);
+        } else if (json[i] == '{' || json[i] == '[') {
+            size_t start = i;
+            char openC = json[i];
+            char closeC = (openC == '{') ? '}' : ']';
+            int depth = 0;
+            bool inStr = false;
+            while (i < json.size()) {
+                char ch = json[i];
+                if (ch == '\\' && inStr && i + 1 < json.size()) { i += 2; continue; }
+                if (ch == '"') inStr = !inStr;
+                else if (!inStr) {
+                    if (ch == openC) depth++;
+                    else if (ch == closeC) {
+                        depth--;
+                        if (depth == 0) { i++; break; }
+                    }
+                }
+                i++;
+            }
+            val = json.substr(start, i - start);
+        } else {
+            size_t start = i;
+            while (i < json.size() && json[i] != ',' && json[i] != '}' && !std::isspace(static_cast<unsigned char>(json[i]))) i++;
+            val = json.substr(start, i - start);
+        }
+        pairs.push_back({key, val});
+    }
+    return pairs;
+}
+
+static std::string dictSet(const std::string& json, const std::string& key, const std::string& val) {
+    auto pairs = parseJsonObject(json);
+    bool found = false;
+    std::string valRep = val;
+    bool isRaw = (!val.empty() && ((val.front() == '"' && val.back() == '"') || 
+                                   (val.front() == '{' && val.back() == '}') || 
+                                   (val.front() == '[' && val.back() == ']') ||
+                                   val == "true" || val == "false" || val == "null"));
+    if (!isRaw) {
+        valRep = escapeJsonString(val);
+    }
+    for (auto& p : pairs) {
+        if (p.first == key) {
+            p.second = valRep;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        pairs.push_back({key, valRep});
+    }
+    std::string out = "{";
+    for (size_t idx = 0; idx < pairs.size(); ++idx) {
+        if (idx > 0) out += ", ";
+        out += escapeJsonString(pairs[idx].first) + ": " + pairs[idx].second;
+    }
+    out += "}";
+    return out;
+}
+
+static std::string dictGet(const std::string& json, const std::string& key) {
+    return extractJsonKey(json, key);
+}
+
+static int dictHas(const std::string& json, const std::string& key) {
+    auto pairs = parseJsonObject(json);
+    for (const auto& p : pairs) {
+        if (p.first == key) return -1;
+    }
+    return 0;
+}
+
+static std::string dictKeys(const std::string& json) {
+    auto pairs = parseJsonObject(json);
+    std::string out;
+    for (size_t i = 0; i < pairs.size(); ++i) {
+        if (i > 0) out += ",";
+        out += pairs[i].first;
+    }
+    return out;
+}
+
+#ifdef _WIN32
+static std::string httpGet(const std::string& url) {
+    HINTERNET hInternet = InternetOpenA("CrossBASIC/4.3", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    if (!hInternet) return "";
+    DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE;
+    if (url.rfind("https://", 0) == 0) {
+        flags |= INTERNET_FLAG_SECURE | INTERNET_FLAG_IGNORE_CERT_CN_INVALID | INTERNET_FLAG_IGNORE_CERT_DATE_INVALID;
+    }
+    HINTERNET hUrl = InternetOpenUrlA(hInternet, url.c_str(), NULL, 0, flags, 0);
+    if (!hUrl) {
+        InternetCloseHandle(hInternet);
+        return "";
+    }
+    std::string result;
+    char buffer[4096];
+    DWORD bytesRead = 0;
+    while (InternetReadFile(hUrl, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0) {
+        result.append(buffer, bytesRead);
+    }
+    InternetCloseHandle(hUrl);
+    InternetCloseHandle(hInternet);
+    return result;
+}
+
+static std::string httpPost(const std::string& url, const std::string& postData) {
+    URL_COMPONENTSA urlComp = {0};
+    urlComp.dwStructSize = sizeof(urlComp);
+    char hostName[512] = {0};
+    char urlPath[2048] = {0};
+    urlComp.lpszHostName = hostName;
+    urlComp.dwHostNameLength = sizeof(hostName);
+    urlComp.lpszUrlPath = urlPath;
+    urlComp.dwUrlPathLength = sizeof(urlPath);
+    if (!InternetCrackUrlA(url.c_str(), 0, 0, &urlComp)) {
+        return "";
+    }
+    HINTERNET hInternet = InternetOpenA("CrossBASIC/4.3", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    if (!hInternet) return "";
+    HINTERNET hConnect = InternetConnectA(hInternet, hostName, urlComp.nPort, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+    if (!hConnect) { InternetCloseHandle(hInternet); return ""; }
+    DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE;
+    if (urlComp.nScheme == INTERNET_SCHEME_HTTPS) flags |= INTERNET_FLAG_SECURE;
+    HINTERNET hRequest = HttpOpenRequestA(hConnect, "POST", urlPath, NULL, NULL, NULL, flags, 0);
+    if (!hRequest) { InternetCloseHandle(hConnect); InternetCloseHandle(hInternet); return ""; }
+    const char* headers = "Content-Type: application/json\r\n";
+    BOOL sent = HttpSendRequestA(hRequest, headers, static_cast<DWORD>(strlen(headers)), (LPVOID)postData.data(), static_cast<DWORD>(postData.size()));
+    std::string result;
+    if (sent) {
+        char buffer[4096];
+        DWORD bytesRead = 0;
+        while (InternetReadFile(hRequest, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0) {
+            result.append(buffer, bytesRead);
+        }
+    }
+    InternetCloseHandle(hRequest);
+    InternetCloseHandle(hConnect);
+    InternetCloseHandle(hInternet);
+    return result;
+}
+#else
+static std::string httpGet(const std::string& url) {
+    std::string cmd = "curl -s -L \"" + url + "\"";
+    FILE* fp = popen(cmd.c_str(), "r");
+    if (!fp) return "";
+    std::string res;
+    char buf[1024];
+    while (fgets(buf, sizeof(buf), fp)) res += buf;
+    pclose(fp);
+    return res;
+}
+static std::string httpPost(const std::string& url, const std::string& postData) {
+    std::string cmd = "curl -s -L -X POST -d \"" + postData + "\" \"" + url + "\"";
+    FILE* fp = popen(cmd.c_str(), "r");
+    if (!fp) return "";
+    std::string res;
+    char buf[1024];
+    while (fgets(buf, sizeof(buf), fp)) res += buf;
+    pclose(fp);
+    return res;
+}
+#endif
+
+static std::string getBundleStartTag() {
+    return std::string("\n<<<---CBASIC_") + "BUNDLE_START--->>>\n";
+}
+static std::string getBundleEndTag() {
+    return std::string("\n<<<---CBASIC_") + "BUNDLE_END--->>>\n";
+}
+
+static std::string getSelfExecutablePath() {
+#ifdef _WIN32
+    char buffer[MAX_PATH];
+    DWORD len = GetModuleFileNameA(NULL, buffer, MAX_PATH);
+    if (len > 0) return std::string(buffer, len);
+#else
+    char buffer[1024];
+    ssize_t len = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+    if (len != -1) {
+        buffer[len] = '\0';
+        return std::string(buffer);
+    }
+#endif
+    return "";
+}
+
+static std::string extractBundledScript(const std::string& exePath) {
+    if (exePath.empty()) return "";
+    std::ifstream in(exePath, std::ios::binary);
+    if (!in.is_open()) return "";
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string startTag = getBundleStartTag();
+    std::string endTag = getBundleEndTag();
+    size_t startPos = content.rfind(startTag);
+    if (startPos == std::string::npos) return "";
+    startPos += startTag.length();
+    size_t endPos = content.find(endTag, startPos);
+    if (endPos == std::string::npos) return "";
+    return content.substr(startPos, endPos - startPos);
+}
+
+static std::string highlightBasicLine(const std::string& line) {
+    size_t firstNonSpace = line.find_first_not_of(" \t");
+    if (firstNonSpace == std::string::npos) return line;
+
+    size_t i = 0;
+    std::string out;
+    while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i]))) { out += line[i++]; }
+    if (i < line.size() && std::isdigit(static_cast<unsigned char>(line[i]))) {
+        out += "\033[90m";
+        while (i < line.size() && std::isdigit(static_cast<unsigned char>(line[i]))) { out += line[i++]; }
+        out += "\033[0m";
+    }
+
+    while (i < line.size()) {
+        char c = line[i];
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            out += c;
+            i++;
+            continue;
+        }
+
+        if (c == '\'' || (i + 3 <= line.size() && (line.substr(i, 3) == "REM" || line.substr(i, 3) == "rem") && 
+            (i + 3 == line.size() || std::isspace(static_cast<unsigned char>(line[i + 3]))))) {
+            out += "\033[90m";
+            out += line.substr(i);
+            out += "\033[0m";
+            break;
+        }
+
+        if (c == '"') {
+            out += "\033[32m\"";
+            i++;
+            while (i < line.size() && line[i] != '"') {
+                out += line[i++];
+            }
+            if (i < line.size()) {
+                out += line[i++];
+            }
+            out += "\033[0m";
+            continue;
+        }
+
+        if (c == '&' && i + 1 < line.size() && (line[i+1] == 'H' || line[i+1] == 'h' || line[i+1] == 'O' || line[i+1] == 'o')) {
+            out += "\033[33m";
+            out += line[i++];
+            out += line[i++];
+            while (i < line.size() && std::isxdigit(static_cast<unsigned char>(line[i]))) out += line[i++];
+            out += "\033[0m";
+            continue;
+        }
+        if (std::isdigit(static_cast<unsigned char>(c)) || (c == '.' && i + 1 < line.size() && std::isdigit(static_cast<unsigned char>(line[i + 1])))) {
+            out += "\033[33m";
+            while (i < line.size() && (std::isdigit(static_cast<unsigned char>(line[i])) || line[i] == '.')) {
+                out += line[i++];
+            }
+            out += "\033[0m";
+            continue;
+        }
+
+        if (std::isalpha(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '#') {
+            size_t start = i;
+            while (i < line.size() && (std::isalnum(static_cast<unsigned char>(line[i])) || line[i] == '_' || line[i] == '$' || line[i] == '#')) {
+                i++;
+            }
+            std::string word = line.substr(start, i - start);
+            std::string upperWord = word;
+            for (char& ch : upperWord) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+
+            static const std::unordered_set<std::string> kwSet = {
+                "PRINT", "PRINT#", "WRITE", "WRITE#", "INPUT", "INPUT#", "LET", "IF", "THEN", "ELSE",
+                "GOTO", "GOSUB", "RETURN", "FOR", "TO", "STEP", "NEXT", "WHILE", "WEND", "DO", "LOOP", "UNTIL",
+                "EXIT", "SUB", "FUNCTION", "END", "CALL", "DIM", "DATA", "READ", "RESTORE", "DEF",
+                "OPEN", "CLOSE", "CLS", "LOCATE", "COLOR", "SCREEN", "LINE", "PSET", "PLAY", "SOUND",
+                "SWAP", "SLEEP", "RANDOMIZE", "STOP", "CONT", "TRON", "TROFF", "KILL", "FIELD", "GET", "PUT",
+                "MOD", "AND", "OR", "XOR", "NOT", "AS", "OUTPUT", "APPEND", "RANDOM", "BINARY", "LEN",
+                "HELP", "LIST", "RUN", "NEW", "SAVE", "LOAD", "DELETE", "EDIT", "STEP", "VARS",
+                "DICT_SET", "DICT_GET$", "DICT_HAS", "DICT_KEYS$", "HTTP_GET$", "HTTP_POST$", "JSON_GET$",
+                "DB_OPEN", "DB_EXEC", "DB_QUERY$", "DB_CLOSE", "ZIP_PACK", "ZIP_UNPACK", "DEMO",
+                "COMMAND$", "TRIM$", "LTRIM$", "RTRIM$", "REPLACE$", "UCASE$", "LCASE$", "MID$", "LEFT$", "RIGHT$",
+                "INSTR", "STR$", "VAL", "CHR$", "ASC", "SPACE$", "SPC", "STRING$", "HEX$", "OCT$", "FIX", "CINT",
+                "LOF", "EOF", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "SQR", "ABS", "SGN", "INT", "RND", "TIMER"
+            };
+
+            if (i < line.size() && line[i] == ':') {
+                out += "\033[1;35m" + word + "\033[0m:";
+                i++;
+            } else if (kwSet.count(upperWord)) {
+                out += "\033[1;36m" + word + "\033[0m";
+            } else {
+                out += word;
+            }
+            continue;
+        }
+
+        if (c == ':') {
+            out += "\033[1;37m:\033[0m";
+            i++;
+            continue;
+        }
+
+        out += c;
+        i++;
+    }
+    return out;
+}
+
+// ----------------------------------------------------------------------------
+// MICRO-DATABASE ENGINE
+// ----------------------------------------------------------------------------
+struct DbTable {
+    std::string name;
+    std::vector<std::string> columns;
+    std::vector<std::vector<std::string>> rows;
+};
+
+struct DbInstance {
+    std::string path;
+    std::unordered_map<std::string, DbTable> tables;
+    bool dirty = false;
+};
+
+static std::unordered_map<int, DbInstance> g_openDbs;
+static int g_nextDbHandle = 1;
+
+static std::string trimSql(const std::string& str) {
+    size_t first = str.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "";
+    size_t last = str.find_last_not_of(" \t\r\n;,");
+    return str.substr(first, last - first + 1);
+}
+
+static std::vector<std::string> splitSqlTokens(const std::string& str, char delim = ',') {
+    std::vector<std::string> tokens;
+    std::string current;
+    bool inQuote = false;
+    for (size_t i = 0; i < str.size(); ++i) {
+        char c = str[i];
+        if (c == '\'' || c == '"') inQuote = !inQuote;
+        else if (c == delim && !inQuote) {
+            tokens.push_back(trimSql(current));
+            current.clear();
+            continue;
+        }
+        current += c;
+    }
+    if (!current.empty()) tokens.push_back(trimSql(current));
+    return tokens;
+}
+
+static double dbOpen(const std::string& filename) {
+    std::string sandboxedPath, err;
+    if (!resolveSandboxPath(filename, sandboxedPath, err)) return 0.0;
+
+    int handle = g_nextDbHandle++;
+    DbInstance db;
+    db.path = sandboxedPath;
+
+    std::ifstream file(sandboxedPath);
+    if (file.is_open()) {
+        std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        auto tablePairs = parseJsonObject(json);
+        for (const auto& tp : tablePairs) {
+            DbTable tbl;
+            tbl.name = tp.first;
+            std::string colsStr = extractJsonKey(tp.second, "columns");
+            if (!colsStr.empty() && colsStr.front() == '[' && colsStr.back() == ']') {
+                colsStr = colsStr.substr(1, colsStr.size() - 2);
+                for (const auto& c : splitSqlTokens(colsStr)) {
+                    std::string col = c;
+                    if (col.size() >= 2 && ((col.front() == '"' && col.back() == '"') || (col.front() == '\'' && col.back() == '\'')))
+                        col = col.substr(1, col.size() - 2);
+                    tbl.columns.push_back(col);
+                }
+            }
+            std::string rowsStr = extractJsonKey(tp.second, "rows");
+            if (!rowsStr.empty() && rowsStr.front() == '[' && rowsStr.back() == ']') {
+                size_t p = 1;
+                while (p < rowsStr.size()) {
+                    size_t ob = rowsStr.find('[', p);
+                    if (ob == std::string::npos) break;
+                    size_t cb = rowsStr.find(']', ob);
+                    if (cb == std::string::npos) break;
+                    std::string rItems = rowsStr.substr(ob + 1, cb - ob - 1);
+                    std::vector<std::string> rowVals;
+                    for (const auto& item : splitSqlTokens(rItems)) {
+                        std::string val = item;
+                        if (val.size() >= 2 && ((val.front() == '"' && val.back() == '"') || (val.front() == '\'' && val.back() == '\'')))
+                            val = val.substr(1, val.size() - 2);
+                        rowVals.push_back(val);
+                    }
+                    tbl.rows.push_back(rowVals);
+                    p = cb + 1;
+                }
+            }
+            db.tables[tbl.name] = tbl;
+        }
+    }
+    g_openDbs[handle] = db;
+    return static_cast<double>(handle);
+}
+
+static void saveDbToDisk(const DbInstance& db) {
+    std::ofstream file(db.path);
+    if (!file.is_open()) return;
+    file << "{\n";
+    size_t tIdx = 0;
+    for (const auto& [name, tbl] : db.tables) {
+        if (tIdx > 0) file << ",\n";
+        file << "  " << escapeJsonString(name) << ": {\n";
+        file << "    \"columns\": [";
+        for (size_t c = 0; c < tbl.columns.size(); ++c) {
+            if (c > 0) file << ", ";
+            file << escapeJsonString(tbl.columns[c]);
+        }
+        file << "],\n    \"rows\": [\n";
+        for (size_t r = 0; r < tbl.rows.size(); ++r) {
+            if (r > 0) file << ",\n";
+            file << "      [";
+            for (size_t c = 0; c < tbl.rows[r].size(); ++c) {
+                if (c > 0) file << ", ";
+                file << escapeJsonString(tbl.rows[r][c]);
+            }
+            file << "]";
+        }
+        file << "\n    ]\n  }";
+        tIdx++;
+    }
+    file << "\n}\n";
+}
+
+static double dbClose(int handle) {
+    auto it = g_openDbs.find(handle);
+    if (it == g_openDbs.end()) return 0.0;
+    saveDbToDisk(it->second);
+    g_openDbs.erase(it);
+    return 1.0;
+}
+
+static double dbExec(int handle, const std::string& sql) {
+    auto it = g_openDbs.find(handle);
+    if (it == g_openDbs.end()) return 0.0;
+    std::string s = trimSql(sql);
+    std::string sUpper = s;
+    for (char& c : sUpper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+
+    if (sUpper.rfind("CREATE TABLE", 0) == 0) {
+        size_t p = 12;
+        while (p < sUpper.size() && std::isspace(static_cast<unsigned char>(sUpper[p]))) p++;
+        if (sUpper.substr(p, 13) == "IF NOT EXISTS") p += 13;
+        while (p < sUpper.size() && std::isspace(static_cast<unsigned char>(sUpper[p]))) p++;
+        size_t lp = s.find('(', p);
+        if (lp == std::string::npos) return 0.0;
+        std::string tblName = trimSql(s.substr(p, lp - p));
+        size_t rp = s.rfind(')');
+        if (rp == std::string::npos) return 0.0;
+        std::string colList = s.substr(lp + 1, rp - lp - 1);
+        DbTable tbl;
+        tbl.name = tblName;
+        for (const auto& token : splitSqlTokens(colList)) {
+            std::stringstream ss(token);
+            std::string col;
+            ss >> col;
+            if (!col.empty()) tbl.columns.push_back(col);
+        }
+        it->second.tables[tblName] = tbl;
+        it->second.dirty = true;
+        saveDbToDisk(it->second);
+        return 1.0;
+    } else if (sUpper.rfind("INSERT INTO", 0) == 0) {
+        size_t p = 11;
+        while (p < sUpper.size() && std::isspace(static_cast<unsigned char>(sUpper[p]))) p++;
+        size_t vp = sUpper.find("VALUES", p);
+        if (vp == std::string::npos) return 0.0;
+        std::string tblName = trimSql(s.substr(p, vp - p));
+        size_t colp = tblName.find('(');
+        if (colp != std::string::npos) tblName = trimSql(tblName.substr(0, colp));
+
+        auto tit = it->second.tables.find(tblName);
+        if (tit == it->second.tables.end()) return 0.0;
+
+        size_t lp = s.find('(', vp);
+        size_t rp = s.rfind(')');
+        if (lp == std::string::npos || rp == std::string::npos) return 0.0;
+        std::string valList = s.substr(lp + 1, rp - lp - 1);
+        std::vector<std::string> row;
+        for (const auto& token : splitSqlTokens(valList)) {
+            std::string val = token;
+            if (val.size() >= 2 && ((val.front() == '\'' && val.back() == '\'') || (val.front() == '"' && val.back() == '"'))) {
+                val = val.substr(1, val.size() - 2);
+            }
+            row.push_back(val);
+        }
+        tit->second.rows.push_back(row);
+        it->second.dirty = true;
+        saveDbToDisk(it->second);
+        return 1.0;
+    } else if (sUpper.rfind("DELETE FROM", 0) == 0) {
+        size_t p = 11;
+        while (p < sUpper.size() && std::isspace(static_cast<unsigned char>(sUpper[p]))) p++;
+        size_t wp = sUpper.find("WHERE", p);
+        std::string tblName = (wp != std::string::npos) ? trimSql(s.substr(p, wp - p)) : trimSql(s.substr(p));
+        auto tit = it->second.tables.find(tblName);
+        if (tit == it->second.tables.end()) return 0.0;
+        double count = 0;
+        if (wp == std::string::npos) {
+            count = static_cast<double>(tit->second.rows.size());
+            tit->second.rows.clear();
+        }
+        it->second.dirty = true;
+        saveDbToDisk(it->second);
+        return count;
+    }
+    return 0.0;
+}
+
+static std::string dbQuery(int handle, const std::string& sql) {
+    auto it = g_openDbs.find(handle);
+    if (it == g_openDbs.end()) return "[]";
+    std::string s = trimSql(sql);
+    std::string sUpper = s;
+    for (char& c : sUpper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+
+    if (sUpper.rfind("SELECT", 0) != 0) return "[]";
+    size_t fp = sUpper.find("FROM", 6);
+    if (fp == std::string::npos) return "[]";
+    std::string colsStr = trimSql(s.substr(6, fp - 6));
+    size_t wp = sUpper.find("WHERE", fp + 4);
+    std::string tblName = (wp != std::string::npos) ? trimSql(s.substr(fp + 4, wp - fp - 4)) : trimSql(s.substr(fp + 4));
+
+    auto tit = it->second.tables.find(tblName);
+    if (tit == it->second.tables.end()) return "[]";
+
+    std::vector<std::string> reqCols;
+    if (colsStr == "*") {
+        reqCols = tit->second.columns;
+    } else {
+        for (const auto& c : splitSqlTokens(colsStr)) reqCols.push_back(c);
+    }
+
+    std::string out = "[";
+    bool firstRow = true;
+    for (const auto& row : tit->second.rows) {
+        if (!firstRow) out += ", ";
+        firstRow = false;
+        out += "{";
+        for (size_t c = 0; c < reqCols.size(); ++c) {
+            if (c > 0) out += ", ";
+            std::string cName = reqCols[c];
+            std::string cVal = "";
+            for (size_t i = 0; i < tit->second.columns.size(); ++i) {
+                if (tit->second.columns[i] == cName) {
+                    if (i < row.size()) cVal = row[i];
+                    break;
+                }
+            }
+            out += escapeJsonString(cName) + ": " + escapeJsonString(cVal);
+        }
+        out += "}";
+    }
+    out += "]";
+    return out;
+}
+
+// ----------------------------------------------------------------------------
+// NATIVE ZIP ARCHIVING (tar-based)
+// ----------------------------------------------------------------------------
+static double zipPack(const std::string& archivePath, const std::string& sourcePath) {
+    std::string sArchive, sSource, err;
+    if (!resolveSandboxPath(archivePath, sArchive, err)) return -1.0;
+    if (!resolveSandboxPath(sourcePath, sSource, err)) return -1.0;
+
+    std::string pdir = fs::path(sSource).parent_path().string();
+    if (pdir.empty()) pdir = ".";
+    std::string fn = fs::path(sSource).filename().string();
+    std::string cmd = "tar -a -cf \"" + sArchive + "\" -C \"" + pdir + "\" \"" + fn + "\"";
+    int ret = std::system(cmd.c_str());
+    return static_cast<double>(ret);
+}
+
+static double zipUnpack(const std::string& archivePath, const std::string& destDir) {
+    std::string sArchive, sDest, err;
+    if (!resolveSandboxPath(archivePath, sArchive, err)) return -1.0;
+    if (!resolveSandboxPath(destDir, sDest, err)) return -1.0;
+
+    fs::create_directories(sDest);
+    std::string cmd = "tar -xf \"" + sArchive + "\" -C \"" + sDest + "\"";
+    int ret = std::system(cmd.c_str());
+    return static_cast<double>(ret);
+}
+
+// ----------------------------------------------------------------------------
+// BUILT-IN DEMOS GALLERY
+// ----------------------------------------------------------------------------
+static std::string getDemoSource(const std::string& name) {
+    std::string n = name;
+    for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+    if (n == "clock") {
+        return "10 CLS\n"
+               "20 COLOR 14, 1\n"
+               "30 LOCATE 3, 10: PRINT \"=== CROSSBASIC REAL-TIME CLOCK ===\"\n"
+               "40 COLOR 10, 0\n"
+               "50 LOCATE 5, 12: PRINT \"TIME: \"; TIME$; \"  DATE: \"; DATE$\n"
+               "60 COLOR 7, 0\n"
+               "70 LOCATE 7, 10: PRINT \"Press any key to stop...\"\n"
+               "80 SLEEP 1\n"
+               "90 IF INKEY$ = \"\" THEN GOTO 50\n"
+               "100 CLS: COLOR -1: PRINT \"Clock stopped.\"\n";
+    } else if (n == "api") {
+        return "10 CLS\n"
+               "20 COLOR 11, 0: PRINT \"=== CROSSBASIC REST API & JSON DEMO ===\"\n"
+               "30 COLOR 7, 0: PRINT \"Fetching latest GitHub Zen quote...\"\n"
+               "40 q$ = HTTP_GET$(\"https://api.github.com/zen\")\n"
+               "50 IF q$ = \"\" THEN q$ = \"Coding with CrossBASIC is pure joy.\"\n"
+               "60 COLOR 14, 0: PRINT \"Quote: \"; q$\n"
+               "70 d$ = \"{}\"\n"
+               "80 DICT_SET d$, \"quote\", q$\n"
+               "90 DICT_SET d$, \"status\", \"success\"\n"
+               "100 COLOR 10, 0: PRINT \"Dictionary Payload: \"; d$\n"
+               "110 COLOR -1\n";
+    } else if (n == "db") {
+        return "10 CLS\n"
+               "20 COLOR 14, 0: PRINT \"=== EMBEDDED MICRO-DATABASE DEMO ===\"\n"
+               "30 h = DB_OPEN(\"demo_users.db\")\n"
+               "40 r = DB_EXEC(h, \"CREATE TABLE users (id, name, role)\")\n"
+               "50 r = DB_EXEC(h, \"INSERT INTO users VALUES (1, 'Ada Lovelace', 'Pioneer')\")\n"
+               "60 r = DB_EXEC(h, \"INSERT INTO users VALUES (2, 'Alan Turing', 'Scientist')\")\n"
+               "70 r = DB_EXEC(h, \"INSERT INTO users VALUES (3, 'Bill Gates', 'BASIC Author')\")\n"
+               "80 q$ = DB_QUERY$(h, \"SELECT * FROM users\")\n"
+               "90 COLOR 10, 0: PRINT \"Query Result (JSON):\"\n"
+               "100 PRINT q$\n"
+               "110 r = DB_CLOSE(h)\n"
+               "120 COLOR -1\n";
+    } else if (n == "game") {
+        return "10 CLS: COLOR 14, 0: LOCATE 2, 10: PRINT \"=== CROSSBASIC TARGET BOUNCE ===\"\n"
+               "20 x = 5: y = 5: dx = 1: dy = 1\n"
+               "30 FOR i = 1 TO 30\n"
+               "40   LOCATE y, x: COLOR 0, 0: PRINT \" \"\n"
+               "50   x = x + dx: y = y + dy\n"
+               "60   IF x <= 2 OR x >= 40 THEN dx = -dx\n"
+               "70   IF y <= 3 OR y >= 15 THEN dy = -dy\n"
+               "80   LOCATE y, x: COLOR 12, 0: PRINT \"*\"\n"
+               "90   SLEEP 0.05\n"
+               "100 NEXT i\n"
+               "110 LOCATE 16, 1: COLOR -1: PRINT \"Demo complete!\"\n";
+    }
+    return "";
+}
+
+// ----------------------------------------------------------------------------
+// FULL-SCREEN TUI EDITOR
+// ----------------------------------------------------------------------------
+static bool runTuiEditor(std::vector<std::string>& lines, const std::string& title) {
+    if (lines.empty()) lines.push_back("");
+    int curRow = 0;
+    int curCol = 0;
+    int topRow = 0;
+    bool modified = false;
+
+    int screenRows = 24;
+    int screenCols = 80;
+#ifdef _WIN32
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+        screenRows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+        screenCols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+    }
+#endif
+    int textRows = screenRows > 4 ? screenRows - 2 : 20;
+
+    auto refreshScreen = [&]() {
+        std::string buf = "\033[H";
+        buf += "\033[7m[CrossBASIC Editor - " + title + "]\033[0m\033[K\n";
+        for (int i = 0; i < textRows; ++i) {
+            int lineIdx = topRow + i;
+            if (lineIdx < static_cast<int>(lines.size())) {
+                std::string l = lines[lineIdx];
+                if (static_cast<int>(l.size()) > screenCols) l = l.substr(0, screenCols);
+                buf += l;
+            } else {
+                buf += "\033[90m~\033[0m";
+            }
+            buf += "\033[K\n";
+        }
+        buf += "\033[7m Lines: " + std::to_string(lines.size()) + 
+               " | Row: " + std::to_string(curRow + 1) + 
+               ", Col: " + std::to_string(curCol + 1) + 
+               (modified ? " [Modified]" : " [Saved]") +
+               " | Ctrl+S: Save | Ctrl+Q: Exit\033[0m\033[K";
+        buf += "\033[" + std::to_string(curRow - topRow + 2) + ";" + std::to_string(curCol + 1) + "H";
+        std::cout << buf << std::flush;
+    };
+
+    std::cout << "\033[?25h" << std::flush;
+
+    while (true) {
+        if (curRow < topRow) topRow = curRow;
+        if (curRow >= topRow + textRows) topRow = curRow - textRows + 1;
+        if (curRow >= static_cast<int>(lines.size())) curRow = static_cast<int>(lines.size()) - 1;
+        if (curRow < 0) curRow = 0;
+        int lineLen = static_cast<int>(lines[curRow].size());
+        if (curCol > lineLen) curCol = lineLen;
+        if (curCol < 0) curCol = 0;
+
+        refreshScreen();
+
+        int ch = _getch();
+        if (ch == 0 || ch == 224) {
+            int code = _getch();
+            if (code == 72) {
+                if (curRow > 0) curRow--;
+            } else if (code == 80) {
+                if (curRow + 1 < static_cast<int>(lines.size())) curRow++;
+            } else if (code == 75) {
+                if (curCol > 0) curCol--;
+                else if (curRow > 0) { curRow--; curCol = static_cast<int>(lines[curRow].size()); }
+            } else if (code == 77) {
+                if (curCol < static_cast<int>(lines[curRow].size())) curCol++;
+                else if (curRow + 1 < static_cast<int>(lines.size())) { curRow++; curCol = 0; }
+            }
+        } else if (ch == 17 || ch == 27) {
+            break;
+        } else if (ch == 19) {
+            modified = false;
+        } else if (ch == 13 || ch == 10) {
+            std::string rest = lines[curRow].substr(curCol);
+            lines[curRow] = lines[curRow].substr(0, curCol);
+            lines.insert(lines.begin() + curRow + 1, rest);
+            curRow++;
+            curCol = 0;
+            modified = true;
+        } else if (ch == 8) {
+            if (curCol > 0) {
+                lines[curRow].erase(curCol - 1, 1);
+                curCol--;
+                modified = true;
+            } else if (curRow > 0) {
+                curCol = static_cast<int>(lines[curRow - 1].size());
+                lines[curRow - 1] += lines[curRow];
+                lines.erase(lines.begin() + curRow);
+                curRow--;
+                modified = true;
+            }
+        } else if (ch >= 32 && ch <= 126) {
+            lines[curRow].insert(curCol, 1, static_cast<char>(ch));
+            curCol++;
+            modified = true;
+        }
+    }
+
+    std::cout << "\033[2J\033[H\033[0m" << std::flush;
+    return true;
+}
+
 class VirtualMachine {
     std::vector<Instruction> code;
     std::vector<Value> dataValues;
@@ -1541,6 +3037,11 @@ class VirtualMachine {
     // from recursive BASIC programs exhausting memory.
     size_t maxCallStackDepth = 10000;
     std::function<bool(size_t, const Instruction&)> stepHook;
+    bool stopped = false;
+    size_t stopIp = 0;
+    int stopLine = 0;
+    bool tracing = false;
+    int lastTracedLine = -1;
 
     void printSpaces(int count) {
         for (int i = 0; i < count; ++i) std::cout << ' ';
@@ -2005,6 +3506,40 @@ public:
         stepHook = std::move(hook);
     }
 
+    bool singleStepMode = false;
+    int stepStartLine = -1;
+
+    bool isStopped() const { return stopped; }
+
+    void resume() {
+        if (!stopped) return;
+        stopped = false;
+        ip = stopIp;
+        executeLoop();
+    }
+
+    void step() {
+        if (!stopped) return;
+        stopped = false;
+        ip = stopIp;
+        singleStepMode = true;
+        stepStartLine = (ip < code.size()) ? code[ip].line : -1;
+        executeLoop();
+    }
+
+    void dumpVariables() const {
+        std::cout << "--- ACTIVE VARIABLES ---\n";
+        int count = 0;
+        for (size_t i = 0; i < symbolNames.size() && i < globalVariables.size(); ++i) {
+            std::string valStr = valueToString(globalVariables[i]);
+            if (valStr != "0" && !valStr.empty()) {
+                std::cout << "  " << symbolNames[i] << " = " << valStr << "\n";
+                count++;
+            }
+        }
+        std::cout << count << " variable(s) active.\n";
+    }
+
     void run(std::vector<Instruction> bytecode, std::vector<Value> staticData, const std::vector<std::string>& symbols) {
         closeAllChannels();
         code = std::move(bytecode);
@@ -2012,6 +3547,11 @@ public:
         symbolNames = symbols;
         dataPtr = 0;
         ip = 0;
+        stopped = false;
+        stopIp = 0;
+        stopLine = 0;
+        tracing = false;
+        lastTracedLine = -1;
         stack.clear();
         callStack.clear();
         forLoopStack.clear();
@@ -2034,6 +3574,11 @@ public:
         // Seed the PRNG once per run from the system clock.
         rng.seed(static_cast<unsigned int>(std::time(nullptr)) ^
                  static_cast<unsigned int>(std::chrono::high_resolution_clock::now().time_since_epoch().count()));
+
+        executeLoop();
+    }
+
+    void executeLoop() {
         size_t stepCount = 0;
 
         while (ip < code.size()) {
@@ -2043,6 +3588,18 @@ public:
             ++stepCount;
             if (maxInstructionSteps > 0 && stepCount > maxInstructionSteps) {
                 runtimeError("Execution limit exceeded", instr.line);
+            }
+            if (tracing && instr.line > 0 && instr.line != lastTracedLine) {
+                std::cout << "[" << instr.line << "]";
+                lastTracedLine = instr.line;
+            }
+            if (singleStepMode && instr.line > 0 && instr.line != stepStartLine) {
+                stopped = true;
+                stopIp = ip;
+                stopLine = instr.line;
+                singleStepMode = false;
+                std::cout << "\nBreak in line " << stopLine << "\n";
+                return;
             }
             if (stepHook) {
                 if (!stepHook(stepCount, instr)) {
@@ -2157,6 +3714,16 @@ public:
                 case OpCode::FILE_CLOSE: {
                     int channel = asCheckedPositiveChannel(pop(), instr.line, "CLOSE");
                     closeChannel(channel);
+                    break;
+                }
+                case OpCode::CMD_KILL: {
+                    std::string filename = valueToString(pop());
+                    std::string sandboxedPath;
+                    std::string sandboxError;
+                    if (!resolveSandboxPath(filename, sandboxedPath, sandboxError)) {
+                        runtimeError("KILL sandbox violation: " + sandboxError, instr.line);
+                    }
+                    std::remove(sandboxedPath.c_str());
                     break;
                 }
                 case OpCode::FILE_CLOSE_ALL: {
@@ -2332,7 +3899,7 @@ public:
                     break;
                 }
                 case OpCode::CMD_CLS: {
-                    std::cout << "\x1B[2J\x1B[H";
+                    std::cout << "\x1B[2J\x1B[H" << std::flush;
                     printColumn = 0;
                     cursorRow = 1;
                     cursorCol = 1;
@@ -2346,6 +3913,7 @@ public:
                     cursorRow = row;
                     cursorCol = col;
                     printColumn = col - 1;
+                    std::cout << "\x1B[" << row << ";" << col << "H" << std::flush;
                     break;
                 }
                 case OpCode::CMD_COLOR: {
@@ -2353,6 +3921,18 @@ public:
                     int fg = static_cast<int>(std::lround(asDouble(pop())));
                     colorFg = fg;
                     if (bg >= 0) colorBg = bg;
+                    static const int fgMap[16] = { 30, 34, 32, 36, 31, 35, 33, 37, 90, 94, 92, 96, 91, 95, 93, 97 };
+                    static const int bgMap[16] = { 40, 44, 42, 46, 41, 45, 43, 47, 100, 104, 102, 106, 101, 105, 103, 107 };
+                    if (fg < 0) {
+                        std::cout << "\x1B[0m" << std::flush;
+                    } else {
+                        int fgCode = (fg >= 0 && fg < 16) ? fgMap[fg] : 37;
+                        std::cout << "\x1B[" << fgCode;
+                        if (bg >= 0 && bg < 16) {
+                            std::cout << ";" << bgMap[bg];
+                        }
+                        std::cout << "m" << std::flush;
+                    }
                     break;
                 }
                 case OpCode::CMD_SCREEN: {
@@ -2390,6 +3970,155 @@ public:
                     int freq = static_cast<int>(std::lround(asDouble(pop())));
                     virtualMemory[0x30000002] = freq;
                     virtualMemory[0x30000003] = duration;
+                    break;
+                }
+                case OpCode::CMD_STOP: {
+                    stopped = true;
+                    stopIp = ip + 1;
+                    stopLine = instr.line;
+                    std::cout << "\nBreak in line " << stopLine << "\n";
+                    return;
+                }
+                case OpCode::CMD_TRON: { tracing = true; break; }
+                case OpCode::CMD_TROFF: { tracing = false; break; }
+                case OpCode::CMD_WRITE: {
+                    int count = static_cast<int>(asDouble(instr.operand));
+                    std::vector<Value> vals(count);
+                    for (int i = count - 1; i >= 0; --i) vals[i] = pop();
+                    for (int i = 0; i < count; ++i) {
+                        if (std::holds_alternative<std::string>(vals[i])) {
+                            std::cout << "\"" << std::get<std::string>(vals[i]) << "\"";
+                        } else {
+                            std::cout << valueToString(vals[i]);
+                        }
+                        if (i + 1 < count) std::cout << ",";
+                    }
+                    std::cout << "\n";
+                    printColumn = 0;
+                    break;
+                }
+                case OpCode::CMD_WRITE_FILE: {
+                    int count = static_cast<int>(asDouble(instr.operand));
+                    std::vector<Value> vals(count);
+                    for (int i = count - 1; i >= 0; --i) vals[i] = pop();
+                    int channel = asCheckedPositiveChannel(pop(), instr.line, "WRITE#");
+                    auto it = openFiles.find(channel);
+                    if (it == openFiles.end() || !it->second.forOutput || !it->second.out.is_open()) {
+                        runtimeError("File channel is not open for output", instr.line);
+                    }
+                    for (int i = 0; i < count; ++i) {
+                        if (std::holds_alternative<std::string>(vals[i])) {
+                            it->second.out << "\"" << std::get<std::string>(vals[i]) << "\"";
+                        } else {
+                            it->second.out << valueToString(vals[i]);
+                        }
+                        if (i + 1 < count) it->second.out << ",";
+                    }
+                    it->second.out << "\n";
+                    break;
+                }
+                case OpCode::LINE_INPUT: {
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    bool prompt = (instr.targetIp != 0);
+                    if (prompt) {
+                        std::cout << valueToString(pop());
+                    } else {
+                        std::cout << "? ";
+                    }
+                    std::string userLine;
+                    std::getline(std::cin, userLine);
+                    setVariable(varIdx, userLine);
+                    break;
+                }
+                case OpCode::LINE_INPUT_FILE: {
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    int channel = asCheckedPositiveChannel(pop(), instr.line, "LINE INPUT#");
+                    auto it = openFiles.find(channel);
+                    if (it == openFiles.end() || !it->second.forInput || !it->second.in.is_open()) {
+                        runtimeError("File channel is not open for input", instr.line);
+                    }
+                    std::string lineStr;
+                    if (std::getline(it->second.in, lineStr)) {
+                        setVariable(varIdx, lineStr);
+                    } else {
+                        setVariable(varIdx, "");
+                    }
+                    break;
+                }
+                case OpCode::FN_HEX: {
+                    long long n = static_cast<long long>(std::lround(asDouble(pop())));
+                    std::stringstream ss;
+                    ss << std::uppercase << std::hex << n;
+                    push(ss.str());
+                    break;
+                }
+                case OpCode::FN_OCT: {
+                    long long n = static_cast<long long>(std::lround(asDouble(pop())));
+                    std::stringstream ss;
+                    ss << std::oct << n;
+                    push(ss.str());
+                    break;
+                }
+                case OpCode::FN_FIX: {
+                    double x = asDouble(pop());
+                    push(x >= 0.0 ? std::floor(x) : std::ceil(x));
+                    break;
+                }
+                case OpCode::FN_CINT: {
+                    double x = asDouble(pop());
+                    push(std::round(x));
+                    break;
+                }
+                case OpCode::FN_LOF: {
+                    int channel = asCheckedPositiveChannel(pop(), instr.line, "LOF");
+                    auto it = openFiles.find(channel);
+                    if (it == openFiles.end()) {
+                        runtimeError("Channel not open in LOF", instr.line);
+                        push(0.0);
+                        break;
+                    }
+                    long long sz = 0;
+                    if (it->second.forInput && it->second.in.is_open()) {
+                        auto cur = it->second.in.tellg();
+                        it->second.in.seekg(0, std::ios::end);
+                        sz = it->second.in.tellg();
+                        it->second.in.seekg(cur);
+                    } else if (it->second.forRandom && it->second.random.is_open()) {
+                        auto cur = it->second.random.tellg();
+                        it->second.random.seekg(0, std::ios::end);
+                        sz = it->second.random.tellg();
+                        it->second.random.seekg(cur);
+                    }
+                    push(static_cast<double>(sz));
+                    break;
+                }
+                case OpCode::CMD_SLEEP: {
+                    double sec = asDouble(pop());
+                    if (sec > 0.0) {
+                        DWORD ms = static_cast<DWORD>(std::lround(sec * 1000.0));
+                        Sleep(ms);
+                    }
+                    break;
+                }
+                case OpCode::SWAP_VARS: {
+                    int idx1 = static_cast<int>(asDouble(instr.operand));
+                    int idx2 = instr.targetIp;
+                    Value v1 = getVariable(idx1);
+                    Value v2 = getVariable(idx2);
+                    setVariable(idx1, v2);
+                    setVariable(idx2, v1);
+                    break;
+                }
+                case OpCode::RANDOMIZE_RND: {
+                    double seedVal = asDouble(pop());
+                    unsigned int seed = static_cast<unsigned int>(std::abs(std::lround(seedVal)));
+                    if (seed == 0) seed = static_cast<unsigned int>(std::time(nullptr));
+                    rng.seed(seed);
+                    break;
+                }
+                case OpCode::EXIT_FOR: {
+                    if (!forLoopStack.empty()) forLoopStack.pop_back();
+                    if (instr.targetIp >= 0) { ip = instr.targetIp; continue; }
                     break;
                 }
                 case OpCode::DIM_ARRAY: {
@@ -2507,47 +4236,87 @@ public:
                     Value b = pop(), a = pop();
                     bool cmpResult = false;
                     compareValues(a, b, "=", instr.line, cmpResult);
-                    push(cmpResult ? 1.0 : 0.0);
+                    push(cmpResult ? -1.0 : 0.0);
                     break;
                 }
                 case OpCode::CMP_LT: {
                     Value b = pop(), a = pop();
                     bool cmpResult = false;
                     compareValues(a, b, "<", instr.line, cmpResult);
-                    push(cmpResult ? 1.0 : 0.0);
+                    push(cmpResult ? -1.0 : 0.0);
                     break;
                 }
                 case OpCode::CMP_GT: {
                     Value b = pop(), a = pop();
                     bool cmpResult = false;
                     compareValues(a, b, ">", instr.line, cmpResult);
-                    push(cmpResult ? 1.0 : 0.0);
+                    push(cmpResult ? -1.0 : 0.0);
                     break;
                 }
                 case OpCode::CMP_LE: {
                     Value b = pop(), a = pop();
                     bool cmpResult = false;
                     compareValues(a, b, "<=", instr.line, cmpResult);
-                    push(cmpResult ? 1.0 : 0.0);
+                    push(cmpResult ? -1.0 : 0.0);
                     break;
                 }
                 case OpCode::CMP_GE: {
                     Value b = pop(), a = pop();
                     bool cmpResult = false;
                     compareValues(a, b, ">=", instr.line, cmpResult);
-                    push(cmpResult ? 1.0 : 0.0);
+                    push(cmpResult ? -1.0 : 0.0);
                     break;
                 }
                 case OpCode::CMP_NE: {
                     Value b = pop(), a = pop();
                     bool cmpResult = false;
                     compareValues(a, b, "<>", instr.line, cmpResult);
-                    push(cmpResult ? 1.0 : 0.0);
+                    push(cmpResult ? -1.0 : 0.0);
                     break;
                 }
-                case OpCode::LOGICAL_AND: { Value b = pop(), a = pop(); push((valueToBool(a) && valueToBool(b)) ? 1.0 : 0.0); break; }
-                case OpCode::LOGICAL_OR: { Value b = pop(), a = pop(); push((valueToBool(a) || valueToBool(b)) ? 1.0 : 0.0); break; }
-                case OpCode::LOGICAL_NOT: push(!valueToBool(pop()) ? 1.0 : 0.0); break;
+                case OpCode::LOGICAL_AND: {
+                    Value b = pop(), a = pop();
+                    if (std::holds_alternative<double>(a) && std::holds_alternative<double>(b)) {
+                        long long ia = static_cast<long long>(std::lround(std::get<double>(a)));
+                        long long ib = static_cast<long long>(std::lround(std::get<double>(b)));
+                        push(static_cast<double>(ia & ib));
+                    } else {
+                        push((valueToBool(a) && valueToBool(b)) ? -1.0 : 0.0);
+                    }
+                    break;
+                }
+                case OpCode::LOGICAL_OR: {
+                    Value b = pop(), a = pop();
+                    if (std::holds_alternative<double>(a) && std::holds_alternative<double>(b)) {
+                        long long ia = static_cast<long long>(std::lround(std::get<double>(a)));
+                        long long ib = static_cast<long long>(std::lround(std::get<double>(b)));
+                        push(static_cast<double>(ia | ib));
+                    } else {
+                        push((valueToBool(a) || valueToBool(b)) ? -1.0 : 0.0);
+                    }
+                    break;
+                }
+                case OpCode::LOGICAL_XOR: {
+                    Value b = pop(), a = pop();
+                    if (std::holds_alternative<double>(a) && std::holds_alternative<double>(b)) {
+                        long long ia = static_cast<long long>(std::lround(std::get<double>(a)));
+                        long long ib = static_cast<long long>(std::lround(std::get<double>(b)));
+                        push(static_cast<double>(ia ^ ib));
+                    } else {
+                        push((valueToBool(a) != valueToBool(b)) ? -1.0 : 0.0);
+                    }
+                    break;
+                }
+                case OpCode::LOGICAL_NOT: {
+                    Value v = pop();
+                    if (std::holds_alternative<double>(v)) {
+                        long long iv = static_cast<long long>(std::lround(std::get<double>(v)));
+                        push(static_cast<double>(~iv));
+                    } else {
+                        push(!valueToBool(v) ? -1.0 : 0.0);
+                    }
+                    break;
+                }
                 case OpCode::PRINT_VAL: {
                     std::string out = valueToString(pop());
                     std::cout << out;
@@ -2917,6 +4686,117 @@ public:
                     push(p == std::string::npos ? std::string("") : s.substr(0, p + 1));
                     break;
                 }
+                case OpCode::FN_TRIM: {
+                    std::string s = valueToString(pop());
+                    size_t first = s.find_first_not_of(" \t\r\n");
+                    if (first == std::string::npos) push(std::string(""));
+                    else {
+                        size_t last = s.find_last_not_of(" \t\r\n");
+                        push(s.substr(first, last - first + 1));
+                    }
+                    break;
+                }
+                case OpCode::FN_REPLACE: {
+                    std::string repl = valueToString(pop());
+                    std::string find = valueToString(pop());
+                    std::string str = valueToString(pop());
+                    if (!find.empty()) {
+                        size_t pos = 0;
+                        while ((pos = str.find(find, pos)) != std::string::npos) {
+                            str.replace(pos, find.length(), repl);
+                            pos += repl.length();
+                        }
+                    }
+                    push(str);
+                    break;
+                }
+                case OpCode::FN_JSON_GET: {
+                    std::string key = valueToString(pop());
+                    std::string json = valueToString(pop());
+                    push(extractJsonKey(json, key));
+                    break;
+                }
+                case OpCode::FN_HTTP_GET: {
+                    std::string url = valueToString(pop());
+                    push(httpGet(url));
+                    break;
+                }
+                case OpCode::FN_HTTP_POST: {
+                    std::string postData = valueToString(pop());
+                    std::string url = valueToString(pop());
+                    push(httpPost(url, postData));
+                    break;
+                }
+                case OpCode::FN_DICT_SET: {
+                    std::string val = valueToString(pop());
+                    std::string key = valueToString(pop());
+                    std::string dict = valueToString(pop());
+                    push(dictSet(dict, key, val));
+                    break;
+                }
+                case OpCode::FN_DICT_GET: {
+                    std::string key = valueToString(pop());
+                    std::string dict = valueToString(pop());
+                    push(dictGet(dict, key));
+                    break;
+                }
+                case OpCode::FN_DICT_HAS: {
+                    std::string key = valueToString(pop());
+                    std::string dict = valueToString(pop());
+                    push(static_cast<double>(dictHas(dict, key)));
+                    break;
+                }
+                case OpCode::FN_DICT_KEYS: {
+                    std::string dict = valueToString(pop());
+                    push(dictKeys(dict));
+                    break;
+                }
+                case OpCode::FN_DB_OPEN: {
+                    std::string fn = valueToString(pop());
+                    push(dbOpen(fn));
+                    break;
+                }
+                case OpCode::FN_DB_EXEC: {
+                    std::string sql = valueToString(pop());
+                    int h = static_cast<int>(asDouble(pop()));
+                    push(dbExec(h, sql));
+                    break;
+                }
+                case OpCode::FN_DB_QUERY: {
+                    std::string sql = valueToString(pop());
+                    int h = static_cast<int>(asDouble(pop()));
+                    push(dbQuery(h, sql));
+                    break;
+                }
+                case OpCode::FN_DB_CLOSE: {
+                    int h = static_cast<int>(asDouble(pop()));
+                    push(dbClose(h));
+                    break;
+                }
+                case OpCode::FN_ZIP_PACK: {
+                    std::string src = valueToString(pop());
+                    std::string arch = valueToString(pop());
+                    push(zipPack(arch, src));
+                    break;
+                }
+                case OpCode::FN_ZIP_UNPACK: {
+                    std::string dst = valueToString(pop());
+                    std::string arch = valueToString(pop());
+                    push(zipUnpack(arch, dst));
+                    break;
+                }
+                case OpCode::CMD_ZIP_PACK: {
+                    std::string src = valueToString(pop());
+                    std::string arch = valueToString(pop());
+                    zipPack(arch, src);
+                    break;
+                }
+                case OpCode::CMD_ZIP_UNPACK: {
+                    std::string dst = valueToString(pop());
+                    std::string arch = valueToString(pop());
+                    zipUnpack(arch, dst);
+                    break;
+                }
                 case OpCode::FN_STRING: {
                     // STRING$(count, charOrString) -> repeated character string.
                     // Stack order: count pushed first, fill second, so fill is on top.
@@ -3028,51 +4908,57 @@ public:
 // REPL LOAD path so both normalize identically.
 static std::string normalizeBasicSource(const std::string& source) {
     std::stringstream ss(source);
-    std::map<int, std::string> lineMap;
     std::string line;
-    std::vector<std::string> unnumberedLines;
+    bool isFirst = true;
+    struct LineEntry {
+        int lineNum;
+        std::string text;
+    };
+    std::vector<LineEntry> allEntries;
+    int currentAutoLine = 10;
+    bool hasAnyExplicitNumbers = false;
 
     while (std::getline(ss, line)) {
         size_t first = line.find_first_not_of(" \t\r\n");
         if (first == std::string::npos) continue;
         std::string trimmed = line.substr(first);
+        if (isFirst && trimmed.rfind("#!", 0) == 0) {
+            isFirst = false;
+            continue;
+        }
+        isFirst = false;
         if (!trimmed.empty() && safeIsDigit(trimmed[0])) {
-            // Guard against malformed / out-of-range line numbers so a bad
-            // source line cannot terminate the process.
             try {
                 size_t numEnd = 0;
                 long long parsed = std::stoll(trimmed, &numEnd);
                 if (numEnd > 0 && parsed >= 0 && parsed <= std::numeric_limits<int>::max()) {
-                    lineMap[static_cast<int>(parsed)] = trimmed;
-                } else {
-                    unnumberedLines.push_back(trimmed);
+                    hasAnyExplicitNumbers = true;
+                    allEntries.push_back({static_cast<int>(parsed), trimmed});
+                    currentAutoLine = static_cast<int>(parsed) + 10;
+                    continue;
                 }
-            } catch (...) {
-                unnumberedLines.push_back(trimmed);
-            }
-        } else {
-            unnumberedLines.push_back(trimmed);
+            } catch (...) {}
         }
+        allEntries.push_back({currentAutoLine, std::to_string(currentAutoLine) + " " + trimmed});
+        currentAutoLine += 10;
     }
 
-    int autoLine = lineMap.empty() ? 10 : (lineMap.rbegin()->first + 10);
-    for (const auto& pending : unnumberedLines) {
-        while (lineMap.count(autoLine) != 0) {
-            autoLine += 10;
-        }
-        lineMap[autoLine] = std::to_string(autoLine) + " " + pending;
-        autoLine += 10;
+    if (hasAnyExplicitNumbers) {
+        std::stable_sort(allEntries.begin(), allEntries.end(), [](const LineEntry& a, const LineEntry& b) {
+            return a.lineNum < b.lineNum;
+        });
     }
 
     std::stringstream sortedSource;
-    for (const auto& entry : lineMap) sortedSource << entry.second << "\n";
+    for (const auto& entry : allEntries) sortedSource << entry.text << "\n";
     return sortedSource.str();
 }
 
 void executeSource(const std::string& source, bool dump = false, bool trace = false) {
-    auto tokens = tokenizeSource(normalizeBasicSource(source));
+    std::string normalized = normalizeBasicSource(source);
+    auto tokens = tokenizeSource(normalized);
 
-    Compiler compiler(tokens);
+    Compiler compiler(tokens, normalized);
     auto [bytecode, dataValues, symbolTable] = compiler.compile();
 
     if (dump) dumpBytecode(bytecode, dataValues, symbolTable);
@@ -3095,29 +4981,48 @@ void executeSource(const std::string& source, bool dump = false, bool trace = fa
 // Read a REPL input line with up/down-arrow command history recall. Returns
 // false on EOF (Ctrl+Z / stream close). Printable characters echo; Backspace
 // edits; Up/Down walk the history; Enter accepts.
-static bool readReplLine(std::string& outLine, std::vector<std::string>& history) {
+static bool readReplLine(std::string& outLine, std::vector<std::string>& history, const std::string& initialText = "") {
     outLine.clear();
 
-    // When stdin is not an interactive console (piped/redirected), _kbhit blocks
-    // forever. Fall back to a plain getline so scripts and pipes work.
     static const bool isConsole = []() {
         HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
         DWORD mode = 0;
         return hIn != INVALID_HANDLE_VALUE && GetConsoleMode(hIn, &mode);
     }();
     if (!isConsole) {
+        if (!initialText.empty()) {
+            std::cout << initialText << "\n";
+            outLine = initialText;
+            return true;
+        }
         if (std::getline(std::cin, outLine)) {
-            std::cout << outLine << "\n"; // echo so piped input is visible
+            std::cout << outLine << "\n";
             return true;
         }
         return false;
     }
 
-    int histIdx = static_cast<int>(history.size()); // one past the newest
+    int histIdx = static_cast<int>(history.size());
+    size_t cursorPos = 0;
+
+    auto redrawLine = [&](const std::string& newLine, size_t newPos) {
+        for (size_t k = 0; k < cursorPos; ++k) std::cout << "\b \b";
+        for (size_t k = cursorPos; k < outLine.size(); ++k) std::cout << " ";
+        for (size_t k = cursorPos; k < outLine.size(); ++k) std::cout << "\b";
+        outLine = newLine;
+        std::cout << outLine;
+        for (size_t k = outLine.size(); k > newPos; --k) std::cout << "\b";
+        cursorPos = newPos;
+    };
+
+    if (!initialText.empty()) {
+        outLine = initialText;
+        cursorPos = outLine.size();
+        std::cout << outLine;
+    }
 
     while (true) {
         if (!_kbhit()) {
-            // Avoid a busy spin; brief sleep then re-check for input.
             Sleep(1);
             continue;
         }
@@ -3128,9 +5033,43 @@ static bool readReplLine(std::string& outLine, std::vector<std::string>& history
             return true;
         }
         if (c == 8) { // Backspace
-            if (!outLine.empty()) {
-                outLine.pop_back();
-                std::cout << "\b \b";
+            if (cursorPos > 0) {
+                std::string updated = outLine.substr(0, cursorPos - 1) + outLine.substr(cursorPos);
+                redrawLine(updated, cursorPos - 1);
+            }
+            continue;
+        }
+        if (c == '\t') {
+            size_t wordStart = cursorPos;
+            while (wordStart > 0 && (std::isalnum(static_cast<unsigned char>(outLine[wordStart - 1])) || outLine[wordStart - 1] == '_' || outLine[wordStart - 1] == '$')) {
+                wordStart--;
+            }
+            if (wordStart < cursorPos) {
+                std::string prefix = outLine.substr(wordStart, cursorPos - wordStart);
+                std::string upperPrefix = prefix;
+                for (char& ch : upperPrefix) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+
+                static const std::vector<std::string> kwList = {
+                    "PRINT", "INPUT", "LET", "IF", "THEN", "ELSE", "FOR", "TO", "STEP", "NEXT",
+                    "WHILE", "WEND", "DO", "LOOP", "UNTIL", "SUB", "FUNCTION", "CALL", "END", "EXIT",
+                    "GOTO", "GOSUB", "RETURN", "STOP", "CONT", "STEP", "VARS", "EDIT", "LIST", "DELETE",
+                    "FILES", "DIR", "SAVE", "LOAD", "NEW", "RUN", "RENUM", "AUTO", "HELP", "VERSION",
+                    "OPEN", "CLOSE", "WRITE", "KILL", "SWAP", "SLEEP", "RANDOMIZE", "TRON", "TROFF",
+                    "TRIM$", "LTRIM$", "RTRIM$", "REPLACE$", "JSON_GET$", "COMMAND$", "HEX$", "OCT$",
+                    "FIX", "CINT", "SQR", "ABS", "INT", "LEN", "MID$", "LEFT$", "RIGHT$", "INSTR",
+                    "UCASE$", "LCASE$", "CHR$", "ASC", "VAL", "STR$", "LOF", "EOF",
+                    "CLS", "LOCATE", "COLOR", "HTTP_GET$", "HTTP_POST$",
+                    "DICT_SET", "DICT_SET$", "DICT_GET$", "DICT_HAS", "DICT_KEYS$",
+                    "DB_OPEN", "DB_EXEC", "DB_QUERY$", "DB_CLOSE", "ZIP_PACK", "ZIP_UNPACK", "DEMO"
+                };
+                for (const auto& kw : kwList) {
+                    if (kw.rfind(upperPrefix, 0) == 0 && kw.length() > upperPrefix.length()) {
+                        std::string completion = kw.substr(upperPrefix.length());
+                        std::string updated = outLine.substr(0, cursorPos) + completion + outLine.substr(cursorPos);
+                        redrawLine(updated, cursorPos + completion.length());
+                        break;
+                    }
+                }
             }
             continue;
         }
@@ -3139,30 +5078,52 @@ static bool readReplLine(std::string& outLine, std::vector<std::string>& history
             if (ext == 72) { // Up
                 if (histIdx > 0) {
                     histIdx--;
-                    // Clear current line on screen.
-                    for (size_t k = 0; k < outLine.size(); ++k) std::cout << "\b \b";
-                    outLine = history[histIdx];
-                    std::cout << outLine;
+                    std::string h = history[histIdx];
+                    redrawLine(h, h.size());
                 }
             } else if (ext == 80) { // Down
                 if (histIdx < static_cast<int>(history.size())) {
                     histIdx++;
-                    for (size_t k = 0; k < outLine.size(); ++k) std::cout << "\b \b";
-                    outLine = (histIdx < static_cast<int>(history.size())) ? history[histIdx] : "";
-                    std::cout << outLine;
+                    std::string h = (histIdx < static_cast<int>(history.size())) ? history[histIdx] : "";
+                    redrawLine(h, h.size());
+                }
+            } else if (ext == 75) { // Left
+                if (cursorPos > 0) {
+                    std::cout << "\b";
+                    cursorPos--;
+                }
+            } else if (ext == 77) { // Right
+                if (cursorPos < outLine.size()) {
+                    std::cout << outLine[cursorPos];
+                    cursorPos++;
+                }
+            } else if (ext == 71) { // Home
+                while (cursorPos > 0) {
+                    std::cout << "\b";
+                    cursorPos--;
+                }
+            } else if (ext == 79) { // End
+                while (cursorPos < outLine.size()) {
+                    std::cout << outLine[cursorPos];
+                    cursorPos++;
+                }
+            } else if (ext == 83) { // Delete
+                if (cursorPos < outLine.size()) {
+                    std::string updated = outLine.substr(0, cursorPos) + outLine.substr(cursorPos + 1);
+                    redrawLine(updated, cursorPos);
                 }
             }
             continue;
         }
         if (c >= 32 && c < 127) {
-            outLine.push_back(static_cast<char>(c));
-            std::cout << static_cast<char>(c);
+            std::string updated = outLine.substr(0, cursorPos) + static_cast<char>(c) + outLine.substr(cursorPos);
+            redrawLine(updated, cursorPos + 1);
         }
     }
 }
 
 void runRepl() {
-    std::cout << "CrossBASIC Interpreter & Virtual Machine v3.8\n";
+    std::cout << "CrossBASIC Interpreter & Virtual Machine v4.4\n";
     std::cout << "Type BASIC statements, 'VERSION', 'SAVE', 'LOAD', 'HELP', or 'EXIT' to quit.\n\n";
 
     VirtualMachine vm;
@@ -3219,20 +5180,232 @@ void runRepl() {
         upperInPlace(upperCmd);
 
         if (upperCmd == "VERSION") { printVersion(); continue; }
+        else if (upperCmd == "HELP") {
+            std::string sub;
+            css >> sub;
+            if (!sub.empty()) {
+                printKeywordHelp(sub);
+            } else {
+                printHelp();
+            }
+            continue;
+        }
+        else if (upperCmd == "STEP") {
+            if (!vm.isStopped()) {
+                std::cout << "Can't step (no active break).\n";
+                continue;
+            }
+            vm.step();
+            continue;
+        }
+        else if (upperCmd == "CONT") {
+            if (!vm.isStopped()) {
+                std::cout << "Can't continue (no active break).\n";
+                continue;
+            }
+            vm.resume();
+            continue;
+        }
+        else if (upperCmd == "VARS") {
+            vm.dumpVariables();
+            continue;
+        }
         else if (upperCmd == "RUN") {
             if (programMemory.empty()) { std::cout << "No program stored in memory.\n"; continue; }
             std::stringstream fullSource;
             for (const auto& pair : programMemory) fullSource << pair.second << "\n";
             
             auto tokens = tokenizeSource(fullSource.str());
+            Compiler compiler(tokens, fullSource.str());
+            auto [bytecode, dataValues, symbolTable] = compiler.compile();
+            vm.run(bytecode, dataValues, symbolTable);
+            continue;
+        }
+        else if (upperCmd == "DEMO") {
+            std::string arg;
+            std::getline(css, arg);
+            size_t ap = arg.find_first_not_of(" \t\r\n");
+            std::string dname = (ap != std::string::npos) ? arg.substr(ap) : "";
+            if (dname.empty()) {
+                std::cout << "Available built-in demos: clock, api, db, game\n"
+                          << "Usage: DEMO <name> (e.g. DEMO clock)\n";
+                continue;
+            }
+            std::string dsrc = getDemoSource(dname);
+            if (dsrc.empty()) {
+                std::cout << "Unknown demo '" << dname << "'. Available: clock, api, db, game\n";
+                continue;
+            }
+            programMemory.clear();
+            std::stringstream dss(dsrc);
+            std::string dline;
+            while (std::getline(dss, dline)) {
+                size_t f = dline.find_first_not_of(" \t\r\n");
+                if (f == std::string::npos) continue;
+                std::string tr = dline.substr(f);
+                if (safeIsDigit(tr[0])) {
+                    size_t sp = tr.find_first_of(" \t");
+                    try {
+                        int lnum = std::stoi(tr.substr(0, sp));
+                        programMemory[lnum] = tr;
+                    } catch (...) {}
+                }
+            }
+            std::string fullSource;
+            for (const auto& pair : programMemory) fullSource += pair.second + "\n";
+            auto tokens = tokenizeSource(fullSource);
             Compiler compiler(tokens);
             auto [bytecode, dataValues, symbolTable] = compiler.compile();
             vm.run(bytecode, dataValues, symbolTable);
             continue;
         }
+        else if (upperCmd == "EDIT") {
+            int targetLine = -1;
+            css >> targetLine;
+            if (css.fail()) {
+                std::vector<std::string> lines;
+                for (const auto& p : programMemory) lines.push_back(p.second);
+                runTuiEditor(lines, "Program Memory");
+                programMemory.clear();
+                for (const auto& l : lines) {
+                    size_t f = l.find_first_not_of(" \t\r\n");
+                    if (f == std::string::npos) continue;
+                    std::string tr = l.substr(f);
+                    if (safeIsDigit(tr[0])) {
+                        size_t sp = tr.find_first_of(" \t");
+                        try {
+                            int lnum = std::stoi(tr.substr(0, sp));
+                            programMemory[lnum] = tr;
+                        } catch (...) {}
+                    }
+                }
+                continue;
+            }
+            if (programMemory.count(targetLine) == 0) {
+                std::cout << "Line not found.\n";
+                continue;
+            }
+            std::string prefill = programMemory[targetLine];
+            std::cout << "BASIC> ";
+            std::string edited;
+            if (readReplLine(edited, history, prefill)) {
+                size_t ef = edited.find_first_not_of(" \t\r\n");
+                if (ef != std::string::npos) {
+                    std::string etrim = edited.substr(ef);
+                    std::stringstream lss(etrim);
+                    long long lNum = 0;
+                    lss >> lNum;
+                    if (!lss.fail() && lNum >= 0 && lNum <= std::numeric_limits<int>::max()) {
+                        size_t rest = etrim.find_first_not_of("0123456789 \t");
+                        if (rest == std::string::npos) {
+                            programMemory.erase(static_cast<int>(lNum));
+                        } else {
+                            programMemory[static_cast<int>(lNum)] = etrim;
+                        }
+                    } else {
+                        programMemory[targetLine] = std::to_string(targetLine) + " " + etrim;
+                    }
+                }
+            }
+            continue;
+        }
         else if (upperCmd == "LIST") {
-            if (programMemory.empty()) std::cout << "Program memory is empty.\n";
-            else for (const auto& pair : programMemory) std::cout << pair.second << "\n";
+            if (programMemory.empty()) {
+                std::cout << "Program memory is empty.\n";
+                continue;
+            }
+            std::string arg;
+            std::getline(css, arg);
+            size_t ap = arg.find_first_not_of(" \t\r\n");
+            std::string rangeStr = (ap != std::string::npos) ? arg.substr(ap) : "";
+
+            int startLine = 0;
+            int endLine = std::numeric_limits<int>::max();
+
+            if (!rangeStr.empty()) {
+                size_t dash = rangeStr.find('-');
+                if (dash == std::string::npos) {
+                    try {
+                        startLine = std::stoi(rangeStr);
+                        endLine = startLine;
+                    } catch (...) {}
+                } else {
+                    std::string sPart = rangeStr.substr(0, dash);
+                    std::string ePart = rangeStr.substr(dash + 1);
+                    if (!sPart.empty()) {
+                        try { startLine = std::stoi(sPart); } catch (...) {}
+                    }
+                    if (!ePart.empty()) {
+                        try { endLine = std::stoi(ePart); } catch (...) {}
+                    }
+                }
+            }
+
+            for (const auto& pair : programMemory) {
+                if (pair.first >= startLine && pair.first <= endLine) {
+                    std::cout << highlightBasicLine(pair.second) << "\n";
+                }
+            }
+            continue;
+        }
+        else if (upperCmd == "DELETE") {
+            std::string arg;
+            std::getline(css, arg);
+            size_t ap = arg.find_first_not_of(" \t\r\n");
+            std::string rangeStr = (ap != std::string::npos) ? arg.substr(ap) : "";
+            if (rangeStr.empty()) {
+                printErrorLine("Error: DELETE requires line number or range (e.g. DELETE 10 or DELETE 10-50).");
+                continue;
+            }
+
+            int startLine = 0;
+            int endLine = std::numeric_limits<int>::max();
+            size_t dash = rangeStr.find('-');
+            if (dash == std::string::npos) {
+                try {
+                    startLine = std::stoi(rangeStr);
+                    endLine = startLine;
+                } catch (...) {
+                    printErrorLine("Error: Invalid line number.");
+                    continue;
+                }
+            } else {
+                std::string sPart = rangeStr.substr(0, dash);
+                std::string ePart = rangeStr.substr(dash + 1);
+                if (!sPart.empty()) {
+                    try { startLine = std::stoi(sPart); } catch (...) {}
+                }
+                if (!ePart.empty()) {
+                    try { endLine = std::stoi(ePart); } catch (...) {}
+                }
+            }
+
+            std::vector<int> toDelete;
+            for (const auto& pair : programMemory) {
+                if (pair.first >= startLine && pair.first <= endLine) {
+                    toDelete.push_back(pair.first);
+                }
+            }
+            for (int ln : toDelete) programMemory.erase(ln);
+            std::cout << toDelete.size() << " line(s) deleted.\n";
+            continue;
+        }
+        else if (upperCmd == "FILES" || upperCmd == "DIR") {
+            std::cout << "Files in sandbox (" << getSandboxRootDisplay() << "):\n";
+            std::error_code fec;
+            int count = 0;
+            for (const auto& entry : fs::directory_iterator(g_virtualRoot, fec)) {
+                if (fec) break;
+                if (entry.is_regular_file()) {
+                    std::string fname = entry.path().filename().string();
+                    std::cout << "  " << fname;
+                    auto fsz = entry.file_size();
+                    if (fsz < 1024) std::cout << " (" << fsz << " B)\n";
+                    else std::cout << " (" << (fsz / 1024) << " KB)\n";
+                    count++;
+                }
+            }
+            std::cout << count << " file(s) found.\n";
             continue;
         }
         else if (upperCmd == "NEW") {
@@ -3441,6 +5614,26 @@ void runRepl() {
 }
 
 int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD dwMode = 0;
+    if (GetConsoleMode(hOut, &dwMode)) {
+        dwMode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+        SetConsoleMode(hOut, dwMode);
+    }
+#endif
+    std::string selfExe = getSelfExecutablePath();
+    std::string bundledScript = extractBundledScript(selfExe);
+    if (!bundledScript.empty()) {
+        std::string cmdArgs;
+        for (int i = 1; i < argc; ++i) {
+            if (!cmdArgs.empty()) cmdArgs += " ";
+            cmdArgs += argv[i];
+        }
+        g_commandArgs = cmdArgs;
+        executeSource(bundledScript, false, false);
+        return 0;
+    }
     std::srand(static_cast<unsigned int>(std::time(nullptr)));
 
     std::error_code ec;
@@ -3452,18 +5645,145 @@ int main(int argc, char* argv[]) {
 
     if (argc > 1) {
         std::string arg1 = argv[1];
-        if (arg1 == "--help" || arg1 == "-h" || arg1 == "/?") { printHelp(); return 0; }
+        if (arg1 == "--bundle" || arg1 == "-b") {
+            if (argc < 3) {
+                printErrorLine("Error: --bundle requires a script filename and optional -o <output>.");
+                return 1;
+            }
+            std::string scriptPath = argv[2];
+            std::string outPath = "app.exe";
+            for (int i = 3; i < argc; ++i) {
+                if ((std::string(argv[i]) == "-o" || std::string(argv[i]) == "--output") && i + 1 < argc) {
+                    outPath = argv[++i];
+                }
+            }
+            std::ifstream sfile(scriptPath);
+            if (!sfile.is_open()) {
+                printErrorLine("Error: Cannot open source script: " + scriptPath);
+                return 1;
+            }
+            std::string scriptCode((std::istreambuf_iterator<char>(sfile)), std::istreambuf_iterator<char>());
+            sfile.close();
+
+            std::ifstream ifile(selfExe, std::ios::binary);
+            if (!ifile.is_open()) {
+                printErrorLine("Error: Cannot read interpreter binary: " + selfExe);
+                return 1;
+            }
+            std::string exeData((std::istreambuf_iterator<char>(ifile)), std::istreambuf_iterator<char>());
+            ifile.close();
+
+            std::string startTag = getBundleStartTag();
+            std::string endTag = getBundleEndTag();
+            size_t existingTag = exeData.rfind(startTag);
+            if (existingTag != std::string::npos) {
+                exeData = exeData.substr(0, existingTag);
+            }
+
+            std::ofstream ofile(outPath, std::ios::binary);
+            if (!ofile.is_open()) {
+                printErrorLine("Error: Cannot write to output executable: " + outPath);
+                return 1;
+            }
+            ofile.write(exeData.data(), exeData.size());
+            ofile.write(startTag.data(), startTag.size());
+            ofile.write(scriptCode.data(), scriptCode.size());
+            ofile.write(endTag.data(), endTag.size());
+            ofile.close();
+
+            std::cout << "Successfully bundled '" << scriptPath << "' into standalone executable '" << outPath << "'\n";
+            return 0;
+        }
+        if (arg1 == "edit" || arg1 == "EDIT") {
+            std::string filename = argc > 2 ? ensureExtension(argv[2]) : "scratch.bas";
+            std::string sandboxedPath, sError;
+            if (!resolveSandboxPath(filename, sandboxedPath, sError)) {
+                printErrorLine("Error: Sandbox violation: " + sError);
+                return 1;
+            }
+            std::vector<std::string> lines;
+            std::ifstream file(sandboxedPath);
+            if (file.is_open()) {
+                std::string l;
+                while (std::getline(file, l)) lines.push_back(l);
+            }
+            runTuiEditor(lines, filename);
+            std::ofstream ofile(sandboxedPath);
+            for (const auto& l : lines) ofile << l << "\n";
+            return 0;
+        }
+        if (arg1 == "--demo" || arg1 == "demo" || arg1 == "DEMO") {
+            if (argc < 3) {
+                std::cout << "Available built-in demos: clock, api, db, game\n"
+                          << "Usage: cbasic --demo <name> (e.g. cbasic --demo clock)\n";
+                return 0;
+            }
+            std::string dname = argv[2];
+            std::string dsrc = getDemoSource(dname);
+            if (dsrc.empty()) {
+                printErrorLine("Error: Unknown demo '" + dname + "'. Available: clock, api, db, game");
+                return 1;
+            }
+            executeSource(dsrc, false, false);
+            return 0;
+        }
+        if (arg1 == "--help" || arg1 == "-h" || arg1 == "/?") {
+            if (argc > 2) {
+                printKeywordHelp(argv[2]);
+            } else {
+                printHelp();
+            }
+            return 0;
+        }
         if (arg1 == "--version" || arg1 == "-v") { printVersion(); return 0; }
+
+        if (arg1 == "-e" || arg1 == "--eval") {
+            if (argc < 3) {
+                printErrorLine("Error: -e requires a BASIC code string argument.");
+                return 1;
+            }
+            std::string inlineCode = argv[2];
+            bool dump = false;
+            bool trace = false;
+            std::string cmdArgs;
+            for (int i = 3; i < argc; ++i) {
+                std::string opt = argv[i];
+                if (opt == "--dump") dump = true;
+                else if (opt == "--trace") trace = true;
+                else {
+                    if (!cmdArgs.empty()) cmdArgs += " ";
+                    cmdArgs += opt;
+                }
+            }
+            g_commandArgs = cmdArgs;
+            executeSource(inlineCode, dump, trace);
+            return 0;
+        }
+
+        int fileArgIdx = 1;
+        if (arg1 == "run" || arg1 == "RUN") {
+            if (argc < 3) {
+                printErrorLine("Error: 'run' requires a script filename.");
+                return 1;
+            }
+            fileArgIdx = 2;
+        }
 
         bool dump = false;
         bool trace = false;
-        for (int i = 2; i < argc; ++i) {
+        std::string cmdArgs;
+        for (int i = fileArgIdx + 1; i < argc; ++i) {
             std::string opt = argv[i];
             if (opt == "--dump") dump = true;
             else if (opt == "--trace") trace = true;
+            else {
+                if (!cmdArgs.empty()) cmdArgs += " ";
+                cmdArgs += opt;
+            }
         }
+        g_commandArgs = cmdArgs;
 
-        std::string filename = ensureExtension(arg1);
+        std::string filename = ensureExtension(argv[fileArgIdx]);
         std::string sandboxedPath;
         std::string sandboxError;
         if (!resolveSandboxPath(filename, sandboxedPath, sandboxError)) {

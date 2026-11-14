@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [id] Compiling with clang++...
-clang++ -std=c++17 -O2 id.cpp -ladvapi32 -lnetapi32 -Wl,/subsystem:console -o id.exe
+clang++ -std=c++17 -O2 id.cpp id_app.cpp id_identity.cpp id_options.cpp id_reporter.cpp -ladvapi32 -lnetapi32 -Wl,/subsystem:console -o id.exe
 if errorlevel 1 (
     echo [id] Build failed.
     popd
@@ -23,10 +23,14 @@ if errorlevel 1 (
 echo [id] Build successful: id.exe
 
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y id.exe "..\..\bin\id.exe" >nul
-    echo [id] Installed to ..\..\bin\id.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+copy /y id.exe "..\..\bin\id.exe" >nul
+if errorlevel 1 (
+    echo [id] Failed to install executable to ..\..\bin\id.exe
+    popd
+    exit /b 1
 )
+echo [id] Installed to ..\..\bin\id.exe
 
 :skip_install
 popd

@@ -1,10 +1,9 @@
 #pragma once
 
-#include "useradd.hpp"
+#include "user_account.hpp"
 
 class InputPipeline {
 public:
     static bool IsPipeActive();
-
-    static void ProcessBatchPipe(bool verbose);
+    static int ProcessBatchPipe(const UserAccount& defaults, bool verbose);
 };

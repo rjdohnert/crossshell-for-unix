@@ -19,7 +19,7 @@ try {
     }
 
     Write-Host "[inetd] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 inetd.cpp -lws2_32 -lshell32 -ladvapi32 -Wl,/subsystem:console -o inetd.exe
+    & clang++ -std=c++17 -O2 inetd.cpp inetd_app.cpp inetd_config.cpp inetd_logger.cpp inetd_server.cpp inetd_services.cpp -lws2_32 "-Wl,/subsystem:console" -o inetd.exe
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[inetd] Build failed."
         exit $LASTEXITCODE
@@ -28,10 +28,9 @@ try {
     Write-Host "[inetd] Build successful: inetd.exe"
 
     if ($Action -ne "noinstall") {
-        if (Test-Path "..\..\bin") {
-            Copy-Item -Force inetd.exe "..\..\bin\inetd.exe"
-            Write-Host "[inetd] Installed to ..\..\bin\inetd.exe"
-        }
+        New-Item -ItemType Directory -Force "..\..\bin" | Out-Null
+        Copy-Item -Force inetd.exe "..\..\bin\inetd.exe"
+        Write-Host "[inetd] Installed to ..\..\bin\inetd.exe"
     }
 }
 finally {

@@ -36,6 +36,7 @@
 
 #include "context.hpp"
 #include <string>
+#include <vector>
 
 class Evaluator {
 private:
@@ -45,8 +46,10 @@ private:
     static std::string interpolate_segment(const std::string& seg, const RecordContext& ctx);
 
 public:
-    [[nodiscard]] bool eval_condition(const std::string& cond, const RecordContext& ctx) const;
+    [[nodiscard]] Value eval_expression(const std::string& expr, RecordContext& ctx) const;
+    [[nodiscard]] bool eval_condition(const std::string& cond, RecordContext& ctx) const;
     [[nodiscard]] std::string interpolate(const std::string& fmt, const RecordContext& ctx) const;
+    void execute_action(const std::string& action, RecordContext& ctx) const;
 };
 
 #endif // AWK_EVALUATOR_HPP

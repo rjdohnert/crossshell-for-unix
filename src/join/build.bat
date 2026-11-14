@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [join] Compiling with clang++...
-clang++ -std=c++17 -O2 join.cpp -Wl,/subsystem:console -o join.exe
+clang++ -std=c++17 -O2 join.cpp join_options.cpp join_reporter.cpp join_engine.cpp -Wl,/subsystem:console -o join.exe
 if errorlevel 1 (
     echo [join] Build failed.
     popd
@@ -22,10 +22,14 @@ if errorlevel 1 (
 
 echo [join] Build successful: join.exe
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y join.exe "..\..\bin\join.exe" >nul
-    echo [join] Installed to ..\..\bin\join.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+copy /y join.exe "..\..\bin\join.exe" >nul
+if errorlevel 1 (
+    echo [join] Install failed.
+    popd
+    exit /b 1
 )
+echo [join] Installed to ..\..\bin\join.exe
 
 :skip_install
 popd

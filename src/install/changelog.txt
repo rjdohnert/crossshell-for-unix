@@ -1,0 +1,6 @@
+3.0.0
+- Split options, matching, reporting, manual, and copy engine into compiled modules.
+- Rejected overlapping source/destination trees before mutation and added filesystem error reporting.
+- Corrected dry-run and create-zero statistics; prevented create-zero from deleting sources.
+- Implemented move-all empty-directory cleanup and file-size verification/mismatch exit status.
+- Added strict numeric option validation and updated build scripts to install install.exe into bin.

@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [last] Compiling with clang++...
-clang++ -std=c++17 -O2 last.cpp -lwevtapi -ladvapi32 -Wl,/subsystem:console -o last.exe
+clang++ -std=c++17 -O2 last.cpp last_types.cpp last_format.cpp last_query.cpp last_app.cpp -lwevtapi -ladvapi32 -Wl,/subsystem:console -o last.exe
 if errorlevel 1 (
     echo [last] Build failed.
     popd
@@ -22,10 +22,14 @@ if errorlevel 1 (
 
 echo [last] Build successful: last.exe
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y last.exe "..\..\bin\last.exe" >nul
-    echo [last] Installed to ..\..\bin\last.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+copy /y last.exe "..\..\bin\last.exe" >nul
+if errorlevel 1 (
+    echo [last] Install failed.
+    popd
+    exit /b 1
 )
+echo [last] Installed to ..\..\bin\last.exe
 
 :skip_install
 popd

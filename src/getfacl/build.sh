@@ -15,19 +15,21 @@ if ! command -v clang++ >/dev/null 2>&1; then
 fi
 
 echo "[getfacl] Compiling with clang++..."
-if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 getfacl.cpp -ladvapi32 -Wl,/subsystem:console -o getfacl.exe
-    TARGET="getfacl.exe"
-else
-    clang++ -std=c++17 -O2 getfacl.cpp -ladvapi32 -o getfacl
-    TARGET="getfacl"
-fi
+case "$OSTYPE" in
+    msys*|cygwin*|win32*) ;;
+    *)
+        echo "[getfacl] Error: getfacl requires Windows and the Windows SDK." >&2
+        exit 1
+        ;;
+esac
+
+clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX getfacl.cpp app.cpp cli.cpp format.cpp win_acl.cpp -ladvapi32 -Wl,/subsystem:console -o getfacl.exe
+TARGET="getfacl.exe"
 
 echo "[getfacl] Build successful: $TARGET"
 
 if [ "$1" != "noinstall" ]; then
-    if [ -d "../../bin" ]; then
-        cp -f "$TARGET" "../../bin/"
-        echo "[getfacl] Installed to ../../bin/$TARGET"
-    fi
+    mkdir -p "../../bin"
+    cp -f "$TARGET" "../../bin/"
+    echo "[getfacl] Installed to ../../bin/$TARGET"
 fi

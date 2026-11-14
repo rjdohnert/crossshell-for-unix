@@ -1,0 +1,10 @@
+head changelog
+
+Improvements
+- Split option parsing, extraction, reporting, and application logic into separate modules.
+- Stream selected line and byte output instead of buffering the complete result.
+- Add JSON, CSV, and table output with correct escaping and formatting.
+- Preserve valid UTF-8 in JSON and escape invalid bytes to keep the result valid.
+- Detect output and pipe failures, including unsuccessful pipe-command exit statuses.
+- Reject an empty --pipe command and improve option diagnostics.
+- Add regression tests and update docs/head.md.

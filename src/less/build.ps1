@@ -19,7 +19,7 @@ try {
     }
 
     Write-Host "[less] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 less.cpp -Wl,/subsystem:console -o less.exe
+    & clang++ -std=c++17 -O2 less.cpp less_options.cpp less_terminal.cpp less_engine.cpp less_app.cpp "-Wl,/subsystem:console" -o less.exe
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[less] Build failed."
         exit $LASTEXITCODE
@@ -28,10 +28,9 @@ try {
     Write-Host "[less] Build successful: less.exe"
 
     if ($Action -ne "noinstall") {
-        if (Test-Path "..\..\bin") {
-            Copy-Item -Force less.exe "..\..\bin\less.exe"
-            Write-Host "[less] Installed to ..\..\bin\less.exe"
-        }
+        New-Item -ItemType Directory -Force "..\..\bin" | Out-Null
+        Copy-Item -Force less.exe "..\..\bin\less.exe"
+        Write-Host "[less] Installed to ..\..\bin\less.exe"
     }
 }
 finally {

@@ -19,7 +19,7 @@ try {
     }
 
     Write-Host "[kgdb] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 kgdb.cpp -lws2_32 -lpsapi -ladvapi32 "-Wl,/subsystem:console" -o kgdb.exe
+    & clang++ -std=c++17 -O2 kgdb.cpp kgdb_app.cpp kgdb_types.cpp kgdb_transport.cpp kgdb_dump.cpp kgdb_engine.cpp -lws2_32 -lpsapi -ladvapi32 "-Wl,/subsystem:console" -o kgdb.exe
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[kgdb] Build failed."
         exit $LASTEXITCODE
@@ -28,10 +28,9 @@ try {
     Write-Host "[kgdb] Build successful: kgdb.exe"
 
     if ($Action -ne "noinstall") {
-        if (Test-Path "..\..\bin") {
-            Copy-Item -Force kgdb.exe "..\..\bin\kgdb.exe"
-            Write-Host "[kgdb] Installed to ..\..\bin\kgdb.exe"
-        }
+        New-Item -ItemType Directory -Force "..\..\bin" | Out-Null
+        Copy-Item -Force kgdb.exe "..\..\bin\kgdb.exe"
+        Write-Host "[kgdb] Installed to ..\..\bin\kgdb.exe"
     }
 }
 finally {

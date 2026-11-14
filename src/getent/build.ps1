@@ -19,7 +19,28 @@ try {
     }
 
     Write-Host "[getent] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 getent.cpp -lnetapi32 -lws2_32 -liphlpapi -ladvapi32 -Wl,/subsystem:console -o getent.exe
+    $compilerArguments = @(
+        "-std=c++17",
+        "-O2",
+        "-DWIN32_LEAN_AND_MEAN",
+        "-DNOMINMAX",
+        "getent.cpp",
+        "util.cpp",
+        "accounts.cpp",
+        "netdb.cpp",
+        "registry.cpp",
+        "cli.cpp",
+        "app.cpp",
+        "-lnetapi32",
+        "-lws2_32",
+        "-liphlpapi",
+        "-ladvapi32",
+        "-lshell32",
+        "-Wl,/subsystem:console",
+        "-o",
+        "getent.exe"
+    )
+    & clang++ @compilerArguments
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[getent] Build failed."
         exit $LASTEXITCODE
@@ -28,10 +49,10 @@ try {
     Write-Host "[getent] Build successful: getent.exe"
 
     if ($Action -ne "noinstall") {
-        if (Test-Path "..\..\bin") {
-            Copy-Item -Force getent.exe "..\..\bin\getent.exe"
-            Write-Host "[getent] Installed to ..\..\bin\getent.exe"
-        }
+        $binDirectory = Join-Path $scriptDir "..\..\bin"
+        $null = New-Item -ItemType Directory -Path $binDirectory -Force
+        Copy-Item -Force getent.exe (Join-Path $binDirectory "getent.exe")
+        Write-Host "[getent] Installed to $binDirectory\getent.exe"
     }
 }
 finally {

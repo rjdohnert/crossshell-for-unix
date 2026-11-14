@@ -37,6 +37,100 @@
 #include <fstream>
 #include <sstream>
 
+namespace {
+
+std::string TrimScriptText(const std::string& text) {
+    const size_t start = text.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return "";
+    const size_t end = text.find_last_not_of(" \t\r\n");
+    return text.substr(start, end - start + 1);
+}
+
+bool IsEscaped(const std::string& text, size_t pos) {
+    size_t backslashes = 0;
+    while (pos > 0 && text[pos - 1] == '\\') {
+        ++backslashes;
+        --pos;
+    }
+    return (backslashes % 2) != 0;
+}
+
+size_t FindRegexEnd(const std::string& text, size_t start) {
+    for (size_t i = start + 1; i < text.size(); ++i) {
+        if (text[i] == '/' && !IsEscaped(text, i)) return i;
+    }
+    return std::string::npos;
+}
+
+size_t FindActionStart(const std::string& text, size_t start) {
+    char quote = '\0';
+    int paren_depth = 0;
+    int bracket_depth = 0;
+    for (size_t i = start; i < text.size(); ++i) {
+        const char c = text[i];
+        if (quote != '\0') {
+            if (c == quote && !IsEscaped(text, i)) quote = '\0';
+            continue;
+        }
+        if ((c == '"' || c == '\'') && !IsEscaped(text, i)) {
+            quote = c;
+            continue;
+        }
+        if (c == '/' && !IsEscaped(text, i)) {
+            size_t prev = i;
+            while (prev > start && std::isspace(static_cast<unsigned char>(text[prev - 1]))) --prev;
+            const bool regex_allowed = prev == start ||
+                std::string("=~!(:,").find(text[prev - 1]) != std::string::npos;
+            if (regex_allowed) {
+                const size_t regex_end = FindRegexEnd(text, i);
+                if (regex_end != std::string::npos) {
+                    i = regex_end;
+                    continue;
+                }
+            }
+        }
+        if (c == '(') ++paren_depth;
+        else if (c == ')' && paren_depth > 0) --paren_depth;
+        else if (c == '[') ++bracket_depth;
+        else if (c == ']' && bracket_depth > 0) --bracket_depth;
+        else if (c == '{' && paren_depth == 0 && bracket_depth == 0) return i;
+    }
+    return std::string::npos;
+}
+
+size_t FindBlockEnd(const std::string& text, size_t open_brace) {
+    int depth = 0;
+    char quote = '\0';
+    for (size_t i = open_brace; i < text.size(); ++i) {
+        const char c = text[i];
+        if (quote != '\0') {
+            if (c == quote && !IsEscaped(text, i)) quote = '\0';
+            continue;
+        }
+        if ((c == '"' || c == '\'') && !IsEscaped(text, i)) {
+            quote = c;
+            continue;
+        }
+        if (c == '{') ++depth;
+        else if (c == '}' && --depth == 0) return i;
+    }
+    return std::string::npos;
+}
+
+void AppendAction(std::string& target, const std::string& action) {
+    if (!target.empty()) target += '\n';
+    target += action;
+}
+
+bool StartsWithKeyword(const std::string& text, size_t pos, const std::string& keyword) {
+    if (text.compare(pos, keyword.size(), keyword) != 0) return false;
+    const size_t after = pos + keyword.size();
+    return after == text.size() ||
+        !(std::isalnum(static_cast<unsigned char>(text[after])) || text[after] == '_');
+}
+
+} // namespace
+
 std::string ScriptLoader::CleanLiteral(const std::string& raw) const {
     std::string s = raw;
     size_t start = s.find_first_not_of(" \t\r\n");
@@ -74,113 +168,215 @@ std::string ScriptLoader::CleanLiteral(const std::string& raw) const {
     return unescaped;
 }
 
+static size_t FindKeyword(const std::string& str, const std::string& kw) {
+    char quote = '\0';
+    for (size_t i = 0; i + kw.size() <= str.size(); ++i) {
+        char c = str[i];
+        if (quote != '\0') {
+            if (c == quote && (i == 0 || str[i - 1] != '\\')) quote = '\0';
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            quote = c;
+            continue;
+        }
+        if (str.compare(i, kw.size(), kw) == 0) {
+            bool pre_ok = (i == 0 || std::isspace(static_cast<unsigned char>(str[i - 1])));
+            size_t post_idx = i + kw.size();
+            bool post_ok = (post_idx >= str.size() || std::isspace(static_cast<unsigned char>(str[post_idx])) || str[post_idx] == '{');
+            if (pre_ok && post_ok) return i;
+        }
+    }
+    return std::string::npos;
+}
+
 void ScriptLoader::ParseInlineScript(const std::string& script_text, AwkOptions& options) const {
-    std::string s = script_text;
-    size_t first = s.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return;
-    s = s.substr(first);
-
-    // Check for BEGIN { ... }
-    size_t begin_pos = s.find("BEGIN");
-    if (begin_pos != std::string::npos) {
-        size_t b_brace = s.find('{', begin_pos);
-        if (b_brace != std::string::npos) {
-            size_t b_close = s.find('}', b_brace);
-            if (b_close != std::string::npos) {
-                std::string body = s.substr(b_brace + 1, b_close - b_brace - 1);
-                size_t ppos = body.find("print");
-                if (ppos != std::string::npos) {
-                    options.begin_action = CleanLiteral(body.substr(ppos + 5));
-                } else {
-                    options.begin_action = CleanLiteral(body);
-                }
-                s.erase(begin_pos, b_close - begin_pos + 1);
-            }
-        }
-    }
-
-    // Check for END { ... }
-    size_t end_pos = s.find("END");
-    if (end_pos != std::string::npos) {
-        size_t e_brace = s.find('{', end_pos);
-        if (e_brace != std::string::npos) {
-            size_t e_close = s.find('}', e_brace);
-            if (e_close != std::string::npos) {
-                std::string body = s.substr(e_brace + 1, e_close - e_brace - 1);
-                size_t ppos = body.find("print");
-                if (ppos != std::string::npos) {
-                    options.end_action = CleanLiteral(body.substr(ppos + 5));
-                } else {
-                    options.end_action = CleanLiteral(body);
-                }
-                s.erase(end_pos, e_close - end_pos + 1);
-            }
-        }
-    }
-
-    // Parse remaining Pattern / Action
-    size_t l_brace = s.find('{');
-    size_t r_brace = s.rfind('}');
-    if (l_brace != std::string::npos && r_brace != std::string::npos && r_brace > l_brace) {
-        std::string cond = s.substr(0, l_brace);
-        size_t c_start = cond.find_first_not_of(" \t\r\n");
-        size_t c_end = cond.find_last_not_of(" \t\r\n");
-        if (c_start != std::string::npos) {
-            options.condition = cond.substr(c_start, c_end - c_start + 1);
-        }
-
-        std::string action = s.substr(l_brace + 1, r_brace - l_brace - 1);
-        size_t a_start = action.find_first_not_of(" \t\r\n");
-        size_t a_end = action.find_last_not_of(" \t\r\n");
-        if (a_start != std::string::npos) {
-            action = action.substr(a_start, a_end - a_start + 1);
-            if (action.rfind("print", 0) == 0) {
-                std::string pbody = action.substr(5);
-                size_t p_start = pbody.find_first_not_of(" \t\r\n");
-                if (p_start != std::string::npos) {
-                    options.print_fmt = pbody.substr(p_start);
-                } else {
-                    options.print_fmt = "$0";
-                }
+    size_t pos = 0;
+    while (pos < script_text.size()) {
+        while (pos < script_text.size()) {
+            if (std::isspace(static_cast<unsigned char>(script_text[pos]))) {
+                ++pos;
+            } else if (script_text[pos] == '#') {
+                const size_t newline = script_text.find('\n', pos);
+                pos = newline == std::string::npos ? script_text.size() : newline + 1;
             } else {
-                options.print_fmt = action;
+                break;
             }
         }
-    } else {
-        // No braces, could be a condition or print statement
-        size_t c_start = s.find_first_not_of(" \t\r\n");
-        size_t c_end = s.find_last_not_of(" \t\r\n");
-        if (c_start != std::string::npos) {
-            std::string trimmed = s.substr(c_start, c_end - c_start + 1);
-            if (trimmed.rfind("print ", 0) == 0 || trimmed == "print") {
-                options.print_fmt = (trimmed == "print") ? "$0" : trimmed.substr(6);
+        if (pos == script_text.size()) break;
+
+        const size_t keyword_pos = pos;
+        std::string* special_action = nullptr;
+        if (StartsWithKeyword(script_text, pos, "BEGIN")) {
+            pos += 5;
+            special_action = &options.begin_action;
+        } else if (StartsWithKeyword(script_text, pos, "END")) {
+            pos += 3;
+            special_action = &options.end_action;
+        }
+
+        if (special_action) {
+            while (pos < script_text.size() &&
+                   std::isspace(static_cast<unsigned char>(script_text[pos]))) ++pos;
+            if (pos < script_text.size() && script_text[pos] == '{') {
+                const size_t close = FindBlockEnd(script_text, pos);
+                if (close == std::string::npos) return;
+                AppendAction(*special_action, script_text.substr(pos + 1, close - pos - 1));
+                pos = close + 1;
+                continue;
+            }
+            pos = keyword_pos;
+        }
+
+        const size_t open = FindActionStart(script_text, pos);
+        if (open == std::string::npos) {
+            const std::string bare = TrimScriptText(script_text.substr(pos));
+            if (bare.empty()) break;
+            if (bare.rfind("print", 0) == 0 || bare.rfind("printf", 0) == 0) {
+                options.rules.push_back({"", bare});
             } else {
-                options.condition = trimmed;
+                options.rules.push_back({bare, ""});
             }
+            break;
         }
+
+        const size_t close = FindBlockEnd(script_text, open);
+        if (close == std::string::npos) return;
+        options.rules.push_back({
+            TrimScriptText(script_text.substr(pos, open - pos)),
+            TrimScriptText(script_text.substr(open + 1, close - open - 1))
+        });
+        pos = close + 1;
     }
 }
 
 bool ScriptLoader::LoadScriptFile(const std::string& path, AwkOptions& options) const {
     std::ifstream script(path);
     if (!script.is_open()) return false;
-    std::string line;
-    auto directive_value = [](const std::string& text, size_t prefix_length) {
-        std::string value = text.substr(prefix_length);
-        size_t start = value.find_first_not_of(" \t");
-        return start == std::string::npos ? std::string() : value.substr(start);
-    };
-    while (std::getline(script, line)) {
-        size_t first = line.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos || line[first] == '#') continue;
-        line = line.substr(first);
-        if (line.rfind("condition=", 0) == 0 || line.rfind("condition:", 0) == 0) options.condition = directive_value(line, 10);
-        else if (line.rfind("print=", 0) == 0 || line.rfind("print:", 0) == 0) options.print_fmt = directive_value(line, 6);
-        else if (line.rfind("begin=", 0) == 0 || line.rfind("begin:", 0) == 0) options.begin_action = directive_value(line, 6);
-        else if (line.rfind("end=", 0) == 0 || line.rfind("end:", 0) == 0) options.end_action = directive_value(line, 4);
-        else if (options.condition.empty()) options.condition = line;
-    }
+    std::string full_text((std::istreambuf_iterator<char>(script)), std::istreambuf_iterator<char>());
+    ParseInlineScript(full_text, options);
     return true;
+}
+
+double RecordContext::get_sum() const {
+    double s = 0.0;
+    for (double v : stream_data) s += v;
+    return s;
+}
+
+double RecordContext::get_min() const {
+    if (stream_data.empty()) return 0.0;
+    double m = stream_data[0];
+    for (double v : stream_data) if (v < m) m = v;
+    return m;
+}
+
+double RecordContext::get_max() const {
+    if (stream_data.empty()) return 0.0;
+    double m = stream_data[0];
+    for (double v : stream_data) if (v > m) m = v;
+    return m;
+}
+
+double RecordContext::get_avg() const {
+    if (stream_data.empty()) return 0.0;
+    return get_sum() / static_cast<double>(stream_data.size());
+}
+
+std::vector<std::string> RecordContext::ParseCsvLine(const std::string& line, char delim) {
+    std::vector<std::string> result;
+    std::string field;
+    bool in_quotes = false;
+
+    for (size_t i = 0; i < line.size(); ++i) {
+        char c = line[i];
+        if (in_quotes) {
+            if (c == '"') {
+                if (i + 1 < line.size() && line[i + 1] == '"') {
+                    field += '"';
+                    ++i;
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field += c;
+            }
+        } else {
+            if (c == '"') {
+                in_quotes = true;
+            } else if (c == delim) {
+                result.push_back(field);
+                field.clear();
+            } else {
+                field += c;
+            }
+        }
+    }
+    result.push_back(field);
+    return result;
+}
+
+void RecordContext::push_scope() {
+    local_scopes.emplace_back();
+}
+
+void RecordContext::pop_scope() {
+    if (!local_scopes.empty()) {
+        local_scopes.pop_back();
+    }
+}
+
+void RecordContext::set_local_var(const std::string& name, const Value& val) {
+    if (local_scopes.empty()) {
+        local_scopes.emplace_back();
+    }
+    local_scopes.back()[name] = val;
+}
+
+void RecordContext::set_var(const std::string& name, const Value& val) {
+    for (auto it = local_scopes.rbegin(); it != local_scopes.rend(); ++it) {
+        auto fit = it->find(name);
+        if (fit != it->end()) {
+            fit->second = val;
+            return;
+        }
+    }
+    global_vars[name] = val;
+}
+
+void RecordContext::set_nested_var(const std::string& base_var, const std::vector<std::string>& keys, const Value& val) {
+    if (keys.empty()) {
+        set_var(base_var, val);
+        return;
+    }
+    Value* target = nullptr;
+    for (auto it = local_scopes.rbegin(); it != local_scopes.rend(); ++it) {
+        auto fit = it->find(base_var);
+        if (fit != it->end()) {
+            target = &(fit->second);
+            break;
+        }
+    }
+    if (!target) {
+        target = &global_vars[base_var];
+    }
+    if (target->type != Value::OBJECT) {
+        *target = Value(Object{});
+    }
+
+    Value* curr = target;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const std::string& k = keys[i];
+        if (curr->type != Value::OBJECT) {
+            *curr = Value(Object{});
+        }
+        auto& obj = std::get<Object>(curr->data);
+        if (i + 1 == keys.size()) {
+            obj[k] = val;
+        } else {
+            curr = &obj[k];
+        }
+    }
 }
 
 void RecordContext::load(const std::string& line, const AwkOptions& options, long long rec_nr, long long rec_fnr, const std::string& fname) {
@@ -194,7 +390,11 @@ void RecordContext::load(const std::string& line, const AwkOptions& options, lon
 
     // Parse Text Fields
     if (!options.json_only) {
-        if (options.fs == " ") {
+        if (options.is_csv) {
+            char d = (options.fs.empty() || options.fs == " ") ? ',' : options.fs[0];
+            std::vector<std::string> parsed = ParseCsvLine(line, d);
+            for (auto& f : parsed) fields.push_back(std::move(f));
+        } else if (options.fs == " ") {
             std::istringstream iss(line);
             std::string token;
             while (iss >> token) fields.push_back(token);
@@ -237,16 +437,33 @@ Value RecordContext::resolve(const std::string& raw_token) const {
     if (token == "$0") return Value(raw_line);
     if (token == "$NF" && NF > 0) return Value(fields.back());
 
+    // 1. Check Local Variable Scopes (Suggestion 3)
+    for (auto it = local_scopes.rbegin(); it != local_scopes.rend(); ++it) {
+        auto lit = it->find(token);
+        if (lit != it->end()) return lit->second;
+    }
+
+    // 2. Check Global Variables (Suggestion 3)
+    auto git = global_vars.find(token);
+    if (git != global_vars.end()) return git->second;
+
     // User Variables (-v var=val)
     if (opts) {
         auto it = opts->user_vars.find(token);
         if (it != opts->user_vars.end()) return it->second;
     }
 
-    // Positional Fields ($1, $2, ...)
+    // Positional Fields ($1, $2, ...) and Named Fields ($Name, $["Name"], $"Name") (Suggestion 2)
     if (token.size() > 1 && token[0] == '$') {
         std::string col_id = token.substr(1);
-        if (std::isdigit(static_cast<unsigned char>(col_id[0]))) {
+        if (col_id.size() >= 2 && col_id.front() == '[' && col_id.back() == ']') {
+            col_id = col_id.substr(1, col_id.size() - 2);
+        }
+        if (col_id.size() >= 2 && ((col_id.front() == '"' && col_id.back() == '"') || (col_id.front() == '\'' && col_id.back() == '\''))) {
+            col_id = col_id.substr(1, col_id.size() - 2);
+        }
+
+        if (!col_id.empty() && std::isdigit(static_cast<unsigned char>(col_id[0]))) {
             try {
                 size_t idx = std::stoul(col_id);
                 if (idx < fields.size()) return Value(fields[idx]);
@@ -258,6 +475,30 @@ Value RecordContext::resolve(const std::string& raw_token) const {
             }
         }
         return Value("");
+    }
+
+    // Multi-dimensional / Associative Array lookup (arr[k] or arr[k1][k2]) (Suggestion 7)
+    size_t b_open = token.find('[');
+    if (b_open != std::string::npos && token.back() == ']') {
+        std::string base_name = token.substr(0, b_open);
+        Value base_val = resolve(base_name);
+        std::string sub = token.substr(b_open);
+        // Parse keys [k1][k2]
+        size_t pos = 0;
+        Value curr = base_val;
+        while (pos < sub.size() && sub[pos] == '[') {
+            size_t close = sub.find(']', pos);
+            if (close == std::string::npos) break;
+            std::string key_expr = sub.substr(pos + 1, close - pos - 1);
+            if (key_expr.size() >= 2 && ((key_expr.front() == '"' && key_expr.back() == '"') || (key_expr.front() == '\'' && key_expr.back() == '\''))) {
+                key_expr = key_expr.substr(1, key_expr.size() - 2);
+            } else {
+                key_expr = resolve(key_expr).to_string();
+            }
+            curr = curr.get_path(key_expr);
+            pos = close + 1;
+        }
+        return curr;
     }
 
     // Structured Object Path (.user.name, .items[0].id)

@@ -22,5 +22,7 @@ class ScriptParser {
     static std::vector<std::string> split_statements(const std::string& script_text);
 
 public:
-    [[nodiscard]] std::vector<SedCommand> parse(const std::string& script_text) const;
+    [[nodiscard]] bool parse(const std::string& script_text,
+                             std::vector<SedCommand>& commands,
+                             std::string& error) const;
 };

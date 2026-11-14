@@ -14,14 +14,14 @@ if ! command -v clang++ >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "[hostmap] Compiling with clang++..."
-if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 hostmap.cpp -lws2_32 -liphlpapi -ladvapi32 -Wl,/subsystem:console -o hostmap.exe
-    TARGET="hostmap.exe"
-else
-    clang++ -std=c++17 -O2 hostmap.cpp -lws2_32 -liphlpapi -ladvapi32 -o hostmap
-    TARGET="hostmap"
+if [[ "$OSTYPE" != "msys" && "$OSTYPE" != "cygwin" && "$OSTYPE" != "win32" ]]; then
+    echo "[hostmap] Error: hostmap requires the Windows SDK and Windows networking APIs." >&2
+    exit 1
 fi
+
+echo "[hostmap] Compiling with clang++..."
+clang++ -std=c++17 -O2 hostmap.cpp hostmap_app.cpp hostmap_collector.cpp hostmap_format.cpp hostmap_options.cpp hostmap_reporter.cpp -lws2_32 -liphlpapi -ladvapi32 -Wl,/subsystem:console -o hostmap.exe
+TARGET="hostmap.exe"
 
 echo "[hostmap] Build successful: $TARGET"
 

@@ -16,18 +16,17 @@ fi
 
 echo "[getent] Compiling with clang++..."
 if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 getent.cpp -lnetapi32 -lws2_32 -liphlpapi -ladvapi32 -Wl,/subsystem:console -o getent.exe
+    clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX getent.cpp util.cpp accounts.cpp netdb.cpp registry.cpp cli.cpp app.cpp -lnetapi32 -lws2_32 -liphlpapi -ladvapi32 -lshell32 -Wl,/subsystem:console -o getent.exe
     TARGET="getent.exe"
 else
-    clang++ -std=c++17 -O2 getent.cpp -lnetapi32 -lws2_32 -liphlpapi -ladvapi32 -o getent
+    clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX getent.cpp util.cpp accounts.cpp netdb.cpp registry.cpp cli.cpp app.cpp -lnetapi32 -lws2_32 -liphlpapi -ladvapi32 -lshell32 -o getent
     TARGET="getent"
 fi
 
 echo "[getent] Build successful: $TARGET"
 
 if [ "$1" != "noinstall" ]; then
-    if [ -d "../../bin" ]; then
-        cp -f "$TARGET" "../../bin/"
-        echo "[getent] Installed to ../../bin/$TARGET"
-    fi
+    mkdir -p "../../bin"
+    cp -f "$TARGET" "../../bin/"
+    echo "[getent] Installed to ../../bin/$TARGET"
 fi

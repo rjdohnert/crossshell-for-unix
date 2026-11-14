@@ -1,6 +1,4 @@
 /*
-BSD 3-Clause License
-/*
  * BSD 3-Clause License
  *
  * Copyright (c) 2026, Roberto J Dohnert
@@ -33,8 +31,37 @@ BSD 3-Clause License
 
 
 #include "usermod_app.hpp"
+#include "string_utils.hpp"
 
-int main(int argc, char* argv[]) {
+#include <shellapi.h>
+
+#pragma comment(lib, "shell32.lib")
+
+int main() {
+    int argc = 0;
+    wchar_t** wideArgv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (wideArgv == nullptr) {
+        std::cerr << "usermod: unable to parse the Unicode command line.\n";
+        return 2;
+    }
+
+    std::vector<std::string> arguments(static_cast<size_t>(argc));
+    std::string error;
+    for (int i = 0; i < argc; ++i) {
+        if (!StringUtils::ToUtf8(wideArgv[i], arguments[i], error)) {
+            std::cerr << "usermod: " << error << "\n";
+            LocalFree(wideArgv);
+            return 2;
+        }
+    }
+    LocalFree(wideArgv);
+
+    std::vector<char*> argv;
+    argv.reserve(arguments.size());
+    for (std::string& argument : arguments) {
+        argv.push_back(argument.data());
+    }
+
     Application app;
-    return app.Run(argc, argv);
+    return app.Run(argc, argv.data());
 }

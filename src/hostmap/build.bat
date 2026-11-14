@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [hostmap] Compiling with clang++...
-clang++ -std=c++17 -O2 hostmap.cpp -lws2_32 -liphlpapi -ladvapi32 -Wl,/subsystem:console -o hostmap.exe
+clang++ -std=c++17 -O2 hostmap.cpp hostmap_app.cpp hostmap_collector.cpp hostmap_format.cpp hostmap_options.cpp hostmap_reporter.cpp -lws2_32 -liphlpapi -ladvapi32 -Wl,/subsystem:console -o hostmap.exe
 if errorlevel 1 (
     echo [hostmap] Build failed.
     popd

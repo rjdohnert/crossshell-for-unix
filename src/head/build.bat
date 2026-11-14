@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [head] Compiling with clang++...
-clang++ -std=c++17 -O2 head.cpp -Wl,/subsystem:console -o head.exe
+clang++ -std=c++17 -O2 head.cpp head_app.cpp head_engine.cpp head_options.cpp head_reporter.cpp -Wl,/subsystem:console -o head.exe
 if errorlevel 1 (
     echo [head] Build failed.
     popd

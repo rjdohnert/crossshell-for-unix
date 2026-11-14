@@ -4,5 +4,5 @@
 
 class Application {
 public:
-    int Run(int argc, char* argv[]);
+    int Run(int argc, wchar_t* argv[]);
 };

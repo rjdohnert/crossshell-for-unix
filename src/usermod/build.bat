@@ -34,13 +34,13 @@ echo No suitable C++ compiler found (clang++, cl.exe, or g++ required).
 set RESULT=1
 goto done
 :clang
-clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "%TOOL_NAME%.exe" %SOURCE_FILES% -lnetapi32 -ladvapi32
+clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "%TOOL_NAME%.exe" %SOURCE_FILES% -lnetapi32 -ladvapi32 -luserenv -lshell32 -lole32
 goto compiled
 :msvc
-cl.exe /nologo /std:c++17 /O2 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:%TOOL_NAME%.exe" %SOURCE_FILES% netapi32.lib advapi32.lib
+cl.exe /nologo /std:c++17 /O2 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:%TOOL_NAME%.exe" %SOURCE_FILES% netapi32.lib advapi32.lib userenv.lib shell32.lib ole32.lib
 goto compiled
 :gcc
-g++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX   -o "%TOOL_NAME%.exe" %SOURCE_FILES% -lnetapi32 -ladvapi32
+g++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX   -o "%TOOL_NAME%.exe" %SOURCE_FILES% -lnetapi32 -ladvapi32 -luserenv -lshell32 -lole32
 :compiled
 set RESULT=%errorlevel%
 if not "%RESULT%"=="0" goto done

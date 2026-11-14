@@ -1,0 +1,17 @@
+sed changes
+
+2026-11-14
+- Script parsing now rejects unknown commands, malformed addresses, invalid
+  property paths, and unsupported substitution flags with a nonzero exit status.
+- Implemented basic regular expressions by default and extended regular
+  expressions with -E/-r for substitutions and address predicates.
+- Invalid static or predicate regular expressions now report errors and fail
+  instead of silently behaving as non-matches.
+- Hardened in-place editing with unique temporary files, checked output and
+  backup operations, permission preservation, and atomic replacement.
+- In-place failures now preserve the original file and return an error status;
+  fixed -i parsing so a script beginning with a dot is not consumed as a suffix.
+- Implemented per-file line addressing with -s and made q stop processing
+  subsequent input files.
+- Added src/sed/test.ps1 and updated docs/sed.md with implemented commands,
+  options, compatibility limits, and exit behavior.

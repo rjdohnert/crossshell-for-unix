@@ -19,7 +19,7 @@ try {
     }
 
     Write-Host "[join] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 join.cpp -Wl,/subsystem:console -o join.exe
+    & clang++ -std=c++17 -O2 join.cpp join_options.cpp join_reporter.cpp join_engine.cpp "-Wl,/subsystem:console" -o join.exe
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[join] Build failed."
         exit $LASTEXITCODE
@@ -28,10 +28,9 @@ try {
     Write-Host "[join] Build successful: join.exe"
 
     if ($Action -ne "noinstall") {
-        if (Test-Path "..\..\bin") {
-            Copy-Item -Force join.exe "..\..\bin\join.exe"
-            Write-Host "[join] Installed to ..\..\bin\join.exe"
-        }
+        New-Item -ItemType Directory -Force "..\..\bin" | Out-Null
+        Copy-Item -Force join.exe "..\..\bin\join.exe"
+        Write-Host "[join] Installed to ..\..\bin\join.exe"
     }
 }
 finally {

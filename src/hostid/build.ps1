@@ -19,7 +19,8 @@ try {
     }
 
     Write-Host "[hostid] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 hostid.cpp -lws2_32 -ladvapi32 -Wl,/subsystem:console -o hostid.exe
+    $sources = @("hostid.cpp", "hostid_app.cpp", "hostid_identity.cpp", "hostid_options.cpp", "hostid_reporter.cpp")
+    & clang++ -std=c++17 -O2 $sources -ladvapi32 "-Wl,/subsystem:console" -o hostid.exe
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[hostid] Build failed."
         exit $LASTEXITCODE

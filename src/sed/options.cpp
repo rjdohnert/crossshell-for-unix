@@ -43,14 +43,6 @@ OPTIONS
         Treat each input file as a separate stream for addressing.
     -u, --unbuffered
         Flush output after each processed record.
-    -b, --binary
-        Read and write input as binary data where supported.
-    --posix
-        Select POSIX compatibility behavior.
-    --sandbox
-        Select restricted execution behavior.
-    --debug
-        Enable diagnostic processing output.
     --follow-symlinks
         Follow symlinks when performing in-place edits.
     --registry KEY
@@ -113,7 +105,7 @@ EXAMPLES
 
 EXIT STATUS
     0   Success.
-    1   Syntax error, unknown command, or execution failure.
+    2   Syntax error, invalid regular expression, or I/O failure.
 
     CrossShell for UNIX                                                   sed(1)
 )";
@@ -147,29 +139,25 @@ bool OptionParser::Parse(int argc, char* argv[], SedOptions& opts, bool& exitEar
         else if (arg == "-E" || arg == "-r" || arg == "--regexp-extended") opts.extended_regex = true;
         else if (arg == "-s" || arg == "--separate") opts.separate_files = true;
         else if (arg == "-u" || arg == "--unbuffered") opts.unbuffered = true;
-        else if (arg == "-b" || arg == "--binary") opts.binary_mode = true;
-        else if (arg == "--posix") opts.posix_mode = true;
-        else if (arg == "--sandbox") opts.sandbox_mode = true;
-        else if (arg == "--debug") opts.debug_mode = true;
+        else if (arg == "-b" || arg == "--binary" || arg == "--posix" ||
+                 arg == "--sandbox" || arg == "--debug") {
+            std::cerr << "sed: option " << arg << " is not supported\n";
+            return false;
+        }
         else if (arg == "--follow-symlinks") opts.follow_symlinks = true;
         else if (arg == "-j" || arg == "--json-only") opts.json_only = true;
         else if (arg == "-t" || arg == "--text-only") opts.text_only = true;
         else if (arg == "-0" || arg == "--null-data") opts.record_delim = '\0';
         else if (arg == "-i") {
             opts.in_place = true;
-            if (i + 1 < argc && argv[i + 1][0] == '.') {
-                opts.backup_suffix = argv[++i];
-            }
         } else if (arg.rfind("-i", 0) == 0) {
             opts.in_place = true;
             opts.backup_suffix = arg.substr(2);
-        } else if (arg.rfind("--in-place", 0) == 0) {
+        } else if (arg == "--in-place") {
             opts.in_place = true;
-            if (arg.find('=') != std::string::npos) {
-                opts.backup_suffix = arg.substr(arg.find('=') + 1);
-            } else if (i + 1 < argc && argv[i + 1][0] == '.') {
-                opts.backup_suffix = argv[++i];
-            }
+        } else if (arg.rfind("--in-place=", 0) == 0) {
+            opts.in_place = true;
+            opts.backup_suffix = arg.substr(11);
         } else if ((arg == "-e" || arg == "--expression") && i + 1 < argc) {
             opts.scripts.push_back(argv[++i]);
         } else if ((arg == "-f" || arg == "--file") && i + 1 < argc) {
@@ -182,6 +170,8 @@ bool OptionParser::Parse(int argc, char* argv[], SedOptions& opts, bool& exitEar
             opts.scripts.push_back(content);
         } else if ((arg == "--registry" || arg == "--wmi") && i + 1 < argc) {
             opts.object_sources.push_back((arg == "--registry" ? "registry:" : "wmi:") + std::string(argv[++i]));
+        } else if (arg == "-") {
+            opts.files.push_back(arg);
         } else if (!arg.empty() && arg[0] != '-') {
             if (opts.scripts.empty() && script_arg.empty()) {
                 script_arg = arg;
@@ -193,6 +183,9 @@ bool OptionParser::Parse(int argc, char* argv[], SedOptions& opts, bool& exitEar
             } else {
                 opts.files.push_back(arg);
             }
+        } else if (!arg.empty() && arg[0] == '-') {
+            std::cerr << "sed: unknown option " << arg << "\n";
+            return false;
         }
     }
 

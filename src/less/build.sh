@@ -17,18 +17,17 @@ fi
 
 echo "[less] Compiling with clang++..."
 if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 less.cpp -Wl,/subsystem:console -o less.exe
+    clang++ -std=c++17 -O2 less.cpp less_options.cpp less_terminal.cpp less_engine.cpp less_app.cpp -Wl,/subsystem:console -o less.exe
     TARGET="less.exe"
 else
-    clang++ -std=c++17 -O2 less.cpp -o less
+    clang++ -std=c++17 -O2 less.cpp less_options.cpp less_terminal.cpp less_engine.cpp less_app.cpp -o less
     TARGET="less"
 fi
 
 echo "[less] Build successful: $TARGET"
 
 if [ "$1" != "noinstall" ]; then
-    if [ -d "../../bin" ]; then
-        cp -f "$TARGET" "../../bin/"
-        echo "[less] Installed to ../../bin/$TARGET"
-    fi
+    mkdir -p "../../bin"
+    cp -f "$TARGET" "../../bin/"
+    echo "[less] Installed to ../../bin/$TARGET"
 fi

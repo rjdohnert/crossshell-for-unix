@@ -75,8 +75,16 @@ int AwkApplication::Run(int argc, char* argv[]) {
         }
     }
 
+    if (opts.check_syntax) {
+        std::cout << "Syntax OK\n";
+        return 0;
+    }
+
+    long long total_records = 0;
+    RecordContext ctx;
+
     if (!opts.begin_action.empty()) {
-        std::cout << opts.begin_action << "\n";
+        m_evaluator.execute_action(opts.begin_action, ctx);
     }
 
     opts.files.insert(opts.files.end(), opts.object_sources.begin(), opts.object_sources.end());
@@ -84,13 +92,24 @@ int AwkApplication::Run(int argc, char* argv[]) {
         opts.files.push_back("-");
     }
 
-    long long total_records = 0;
-    RecordContext ctx;
-
     for (const auto& fname : opts.files) {
         std::istream* stream_ptr = &std::cin;
         std::ifstream file_stream;
         std::istringstream object_stream;
+        std::vector<char> file_buf(65536);
+
+        std::streambuf* cout_buf = std::cout.rdbuf();
+        std::ofstream inplace_out;
+        std::string temp_fname;
+        bool is_inplace_file = (opts.inplace_edit && fname != "-" && fname.rfind("registry:", 0) != 0 && fname.rfind("wmi:", 0) != 0);
+
+        if (is_inplace_file) {
+            temp_fname = fname + ".tmp.csawk";
+            inplace_out.open(temp_fname, std::ios::binary);
+            if (inplace_out.is_open()) {
+                std::cout.rdbuf(inplace_out.rdbuf());
+            }
+        }
 
         if (fname.rfind("registry:", 0) == 0 || fname.rfind("wmi:", 0) == 0) {
             std::string content, error;
@@ -101,9 +120,15 @@ int AwkApplication::Run(int argc, char* argv[]) {
             object_stream.str(std::move(content));
             stream_ptr = &object_stream;
         } else if (fname != "-") {
+            file_stream.rdbuf()->pubsetbuf(file_buf.data(), file_buf.size());
             file_stream.open(fname, std::ios::binary);
             if (!file_stream.is_open()) {
                 std::cerr << "awk: fatal: cannot open file '" << fname << "'\n";
+                if (is_inplace_file && inplace_out.is_open()) {
+                    std::cout.rdbuf(cout_buf);
+                    inplace_out.close();
+                    std::remove(temp_fname.c_str());
+                }
                 continue;
             }
             stream_ptr = &file_stream;
@@ -114,12 +139,27 @@ int AwkApplication::Run(int argc, char* argv[]) {
         bool header_processed = false;
 
         while (std::getline(*stream_ptr, line, opts.record_delim)) {
+            if (opts.is_csv) {
+                auto count_quotes = [](const std::string& s) {
+                    size_t q = 0;
+                    for (char c : s) if (c == '"') q++;
+                    return q;
+                };
+                while ((count_quotes(line) % 2) != 0) {
+                    std::string next_part;
+                    if (!std::getline(*stream_ptr, next_part, opts.record_delim)) break;
+                    line += "\n" + next_part;
+                }
+            }
             if (!line.empty() && line.back() == '\r') line.pop_back();
 
             if (opts.has_header && !header_processed) {
                 ctx.header_map.clear();
                 std::vector<std::string> cols;
-                if (opts.fs == " ") {
+                if (opts.is_csv) {
+                    char d = (opts.fs.empty() || opts.fs == " ") ? ',' : opts.fs[0];
+                    cols = RecordContext::ParseCsvLine(line, d);
+                } else if (opts.fs == " ") {
                     std::istringstream iss(line);
                     std::string tok;
                     while (iss >> tok) cols.push_back(tok);
@@ -132,7 +172,11 @@ int AwkApplication::Run(int argc, char* argv[]) {
                     cols.push_back(line.substr(start));
                 }
                 for (size_t c = 0; c < cols.size(); ++c) {
-                    ctx.header_map[cols[c]] = c + 1;
+                    std::string col_name = cols[c];
+                    if (col_name.size() >= 2 && col_name.front() == '"' && col_name.back() == '"') {
+                        col_name = col_name.substr(1, col_name.size() - 2);
+                    }
+                    ctx.header_map[col_name] = c + 1;
                 }
                 header_processed = true;
                 continue;
@@ -142,14 +186,45 @@ int AwkApplication::Run(int argc, char* argv[]) {
             file_records++;
             ctx.load(line, opts, total_records, file_records, fname);
 
-            if (m_evaluator.eval_condition(opts.condition, ctx)) {
-                std::cout << m_evaluator.interpolate(opts.print_fmt, ctx) << "\n";
+            if (!opts.rules.empty()) {
+                for (const auto& rule : opts.rules) {
+                    if (!m_evaluator.eval_condition(rule.pattern, ctx)) continue;
+                    if (rule.action.empty()) {
+                        std::cout << ctx.raw_line << "\n";
+                    } else {
+                        ctx.push_scope();
+                        m_evaluator.execute_action(rule.action, ctx);
+                        ctx.pop_scope();
+                    }
+                }
+            } else if (m_evaluator.eval_condition(opts.condition, ctx)) {
+                if (opts.print_fmt.empty()) {
+                    std::cout << ctx.raw_line << "\n";
+                } else {
+                    ctx.push_scope();
+                    m_evaluator.execute_action(opts.print_fmt, ctx);
+                    ctx.pop_scope();
+                }
             }
+        }
+
+        if (is_inplace_file && inplace_out.is_open()) {
+            std::cout.rdbuf(cout_buf);
+            inplace_out.close();
+            file_stream.close();
+            if (!opts.inplace_ext.empty()) {
+                std::string bak = fname + opts.inplace_ext;
+                std::remove(bak.c_str());
+                std::rename(fname.c_str(), bak.c_str());
+            } else {
+                std::remove(fname.c_str());
+            }
+            std::rename(temp_fname.c_str(), fname.c_str());
         }
     }
 
     if (!opts.end_action.empty()) {
-        std::cout << opts.end_action << "\n";
+        m_evaluator.execute_action(opts.end_action, ctx);
     }
 
     return 0;

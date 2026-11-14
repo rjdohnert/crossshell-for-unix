@@ -19,7 +19,7 @@ try {
     }
 
     Write-Host "[last] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 last.cpp -lwevtapi -ladvapi32 -Wl,/subsystem:console -o last.exe
+    & clang++ -std=c++17 -O2 last.cpp last_types.cpp last_format.cpp last_query.cpp last_app.cpp -lwevtapi -ladvapi32 "-Wl,/subsystem:console" -o last.exe
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[last] Build failed."
         exit $LASTEXITCODE
@@ -28,10 +28,9 @@ try {
     Write-Host "[last] Build successful: last.exe"
 
     if ($Action -ne "noinstall") {
-        if (Test-Path "..\..\bin") {
-            Copy-Item -Force last.exe "..\..\bin\last.exe"
-            Write-Host "[last] Installed to ..\..\bin\last.exe"
-        }
+        New-Item -ItemType Directory -Force "..\..\bin" | Out-Null
+        Copy-Item -Force last.exe "..\..\bin\last.exe"
+        Write-Host "[last] Installed to ..\..\bin\last.exe"
     }
 }
 finally {

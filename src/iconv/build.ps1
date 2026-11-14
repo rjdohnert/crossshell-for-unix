@@ -19,7 +19,7 @@ try {
     }
 
     Write-Host "[iconv] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 iconv.cpp -Wl,/subsystem:console -o iconv.exe
+    & clang++ -std=c++17 -O2 iconv.cpp iconv_app.cpp iconv_codec.cpp iconv_options.cpp iconv_reporter.cpp "-Wl,/subsystem:console" -o iconv.exe
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[iconv] Build failed."
         exit $LASTEXITCODE
@@ -28,10 +28,9 @@ try {
     Write-Host "[iconv] Build successful: iconv.exe"
 
     if ($Action -ne "noinstall") {
-        if (Test-Path "..\..\bin") {
-            Copy-Item -Force iconv.exe "..\..\bin\iconv.exe"
-            Write-Host "[iconv] Installed to ..\..\bin\iconv.exe"
-        }
+        New-Item -ItemType Directory -Force "..\..\bin" | Out-Null
+        Copy-Item -Force iconv.exe "..\..\bin\iconv.exe"
+        Write-Host "[iconv] Installed to ..\..\bin\iconv.exe"
     }
 }
 finally {

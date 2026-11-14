@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [kgdb] Compiling with clang++...
-clang++ -std=c++17 -O2 kgdb.cpp -lws2_32 -lpsapi -ladvapi32 -Wl,/subsystem:console -o kgdb.exe
+clang++ -std=c++17 -O2 kgdb.cpp kgdb_app.cpp kgdb_types.cpp kgdb_transport.cpp kgdb_dump.cpp kgdb_engine.cpp -lws2_32 -lpsapi -ladvapi32 -Wl,/subsystem:console -o kgdb.exe
 if errorlevel 1 (
     echo [kgdb] Build failed.
     popd
@@ -22,10 +22,14 @@ if errorlevel 1 (
 
 echo [kgdb] Build successful: kgdb.exe
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y kgdb.exe "..\..\bin\kgdb.exe" >nul
-    echo [kgdb] Installed to ..\..\bin\kgdb.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+copy /y kgdb.exe "..\..\bin\kgdb.exe" >nul
+if errorlevel 1 (
+    echo [kgdb] Install failed.
+    popd
+    exit /b 1
 )
+echo [kgdb] Installed to ..\..\bin\kgdb.exe
 
 :skip_install
 popd

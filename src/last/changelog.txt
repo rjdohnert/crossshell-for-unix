@@ -1,0 +1,13 @@
+last - Change Log
+=================
+
+1.1.0
+-----
+* Replaced the overloaded address-of operator in the event-handle RAII wrapper
+  with an explicit move-only handle type.
+* Validate line-count arguments and report event query/render failures.
+* Parse timezone offsets in event timestamps and decode basic XML entities.
+* Correlate Event 4647 using SubjectLogonId when TargetLogonId is absent.
+* Preserve the nearest later logoff when reconstructing sessions.
+* Split event types, formatting, querying, and application logic into modules.
+* Build scripts compile all modules and create/install the executable in bin.

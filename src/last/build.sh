@@ -17,18 +17,17 @@ fi
 
 echo "[last] Compiling with clang++..."
 if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 last.cpp -lwevtapi -ladvapi32 -Wl,/subsystem:console -o last.exe
+    clang++ -std=c++17 -O2 last.cpp last_types.cpp last_format.cpp last_query.cpp last_app.cpp -lwevtapi -ladvapi32 -Wl,/subsystem:console -o last.exe
     TARGET="last.exe"
 else
-    clang++ -std=c++17 -O2 last.cpp -lwevtapi -ladvapi32 -o last
+    clang++ -std=c++17 -O2 last.cpp last_types.cpp last_format.cpp last_query.cpp last_app.cpp -lwevtapi -ladvapi32 -o last
     TARGET="last"
 fi
 
 echo "[last] Build successful: $TARGET"
 
 if [ "$1" != "noinstall" ]; then
-    if [ -d "../../bin" ]; then
-        cp -f "$TARGET" "../../bin/"
-        echo "[last] Installed to ../../bin/$TARGET"
-    fi
+    mkdir -p "../../bin"
+    cp -f "$TARGET" "../../bin/"
+    echo "[last] Installed to ../../bin/$TARGET"
 fi

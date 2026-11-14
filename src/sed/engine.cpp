@@ -441,24 +441,27 @@ std::string Evaluator::trim(const std::string& s) {
     return (end <= start ? std::string() : std::string(start, end));
 }
 
-bool Evaluator::eval_condition(const std::string& expr, const Value& obj) const {
+bool Evaluator::eval_condition(const std::string& expr, const Value& obj,
+                               bool extended_regex, std::string& error) const {
     if (expr.empty()) return true;
 
     size_t or_pos = expr.find("||");
     if (or_pos != std::string::npos) {
-        return eval_condition(expr.substr(0, or_pos), obj) || eval_condition(expr.substr(or_pos + 2), obj);
+        return eval_condition(expr.substr(0, or_pos), obj, extended_regex, error) ||
+               eval_condition(expr.substr(or_pos + 2), obj, extended_regex, error);
     }
 
     size_t and_pos = expr.find("&&");
     if (and_pos != std::string::npos) {
-        return eval_condition(expr.substr(0, and_pos), obj) && eval_condition(expr.substr(and_pos + 2), obj);
+        return eval_condition(expr.substr(0, and_pos), obj, extended_regex, error) &&
+               eval_condition(expr.substr(and_pos + 2), obj, extended_regex, error);
     }
 
     std::string trimmed = trim(expr);
     if (trimmed.empty()) return true;
 
     if (trimmed.front() == '!') {
-        return !eval_condition(trimmed.substr(1), obj);
+        return !eval_condition(trimmed.substr(1), obj, extended_regex, error);
     }
 
     try {
@@ -480,7 +483,15 @@ bool Evaluator::eval_condition(const std::string& expr, const Value& obj) const 
             if (op == "!=") return lhs.to_string() != rhs.to_string();
             if (op == "~" || op == "!~") {
                 std::regex re;
-                if (!SedSafe::CompileRegex(rhs.to_string(), re)) return false;
+                std::regex::flag_type flags = extended_regex ? std::regex::extended : std::regex::basic;
+                std::string pattern = rhs.to_string();
+                if (pattern.size() >= 2 && pattern.front() == '/' && pattern.back() == '/') {
+                    pattern = pattern.substr(1, pattern.size() - 2);
+                }
+                if (!SedSafe::CompileRegex(pattern, re, flags, &error)) {
+                    error = "sed: invalid regular expression in predicate: " + error;
+                    return false;
+                }
                 bool matched = std::regex_search(lhs.to_string(), re);
                 return (op == "~") ? matched : !matched;
             }
@@ -492,7 +503,8 @@ bool Evaluator::eval_condition(const std::string& expr, const Value& obj) const 
             if (op == ">")  return l_num > r_num;
             if (op == ">=") return l_num >= r_num;
         }
-    } catch (const std::regex_error&) {
+    } catch (const std::regex_error& ex) {
+        error = std::string("sed: regular expression error: ") + ex.what();
         return false;
     }
 
@@ -504,17 +516,22 @@ bool Evaluator::eval_condition(const std::string& expr, const Value& obj) const 
     return !trimmed.empty();
 }
 
-bool Evaluator::match_address(const Address& addr, long long line_nr, const std::string& line, const Value& obj) const {
+bool Evaluator::match_address(const Address& addr, long long line_nr, const std::string& line,
+                              const Value& obj, bool extended_regex, std::string& error) const {
     switch (addr.type) {
         case Address::ALL: return true;
         case Address::SINGLE_LINE: return line_nr == addr.line1;
         case Address::LINE_RANGE:  return line_nr >= addr.line1 && line_nr <= addr.line2;
         case Address::REGEX_MATCH: {
             std::regex re;
-            if (!SedSafe::CompileRegex(addr.regex_str, re)) return false;
+            const std::regex::flag_type flags = extended_regex ? std::regex::extended : std::regex::basic;
+            if (!SedSafe::CompileRegex(addr.regex_str, re, flags, &error)) {
+                error = "sed: invalid address regular expression: " + error;
+                return false;
+            }
             return std::regex_search(line, re);
         }
-        case Address::PREDICATE: return eval_condition(addr.predicate_str, obj);
+        case Address::PREDICATE: return eval_condition(addr.predicate_str, obj, extended_regex, error);
     }
     return true;
 }
@@ -524,16 +541,50 @@ bool Evaluator::match_address(const Address& addr, long long line_nr, const std:
 // ============================================================================
 
 SedEngine::SedEngine(const std::vector<SedCommand>& commands, const SedOptions& options)
-    : m_commands(commands), m_options(options) {}
+    : m_commands(commands), m_options(options) {
+    const std::regex::flag_type flags = options.extended_regex ? std::regex::extended : std::regex::basic;
+    for (const auto& command : commands) {
+        std::string regex_error;
+        std::regex compiled;
+        if (command.addr.type == Address::REGEX_MATCH &&
+            !SedSafe::CompileRegex(command.addr.regex_str, compiled, flags, &regex_error)) {
+            m_error = "sed: invalid address regular expression: " + regex_error;
+            return;
+        }
+        if (command.type == CommandType::SUBSTITUTE &&
+            !SedSafe::CompileRegex(command.find_regex, compiled, flags, &regex_error)) {
+            m_error = "sed: invalid substitution regular expression: " + regex_error;
+            return;
+        }
+    }
+}
 
-void SedEngine::ProcessStream(std::istream& in, std::ostream& out) const {
+bool SedEngine::valid() const {
+    return m_error.empty();
+}
+
+const std::string& SedEngine::error() const {
+    return m_error;
+}
+
+bool SedEngine::finished() const {
+    return m_quit;
+}
+
+bool SedEngine::ProcessStream(std::istream& in, std::ostream& out, std::string& error) const {
+    if (!valid()) {
+        error = m_error;
+        return false;
+    }
+    if (m_quit) return true;
     std::string line;
-    long long line_nr = 0;
+    long long line_nr = m_options.separate_files ? 0 : m_global_line_nr;
     const char output_delim = m_options.record_delim;
 
     while (std::getline(in, line, m_options.record_delim)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         line_nr++;
+        if (!m_options.separate_files) m_global_line_nr = line_nr;
 
         Value parsed_obj;
         bool is_json = false;
@@ -555,7 +606,13 @@ void SedEngine::ProcessStream(std::istream& in, std::ostream& out) const {
         bool should_quit = false;
 
         for (const auto& cmd : m_commands) {
-            if (!m_evaluator.match_address(cmd.addr, line_nr, line, parsed_obj)) {
+            std::string address_error;
+            if (!m_evaluator.match_address(cmd.addr, line_nr, line, parsed_obj,
+                                           m_options.extended_regex, address_error)) {
+                if (!address_error.empty()) {
+                    error = address_error;
+                    return false;
+                }
                 continue;
             }
 
@@ -588,12 +645,13 @@ void SedEngine::ProcessStream(std::istream& in, std::ostream& out) const {
 
                 case CommandType::SUBSTITUTE: {
                     try {
-                        std::regex::flag_type flags = std::regex::ECMAScript;
+                        std::regex::flag_type flags = m_options.extended_regex ? std::regex::extended : std::regex::basic;
                         if (cmd.flag_ignore_case) flags |= std::regex::icase;
                         std::regex re;
-                        if (!SedSafe::CompileRegex(cmd.find_regex, re, flags)) {
-                            std::cerr << "sed: invalid regular expression: " << cmd.find_regex << "\n";
-                            break;
+                        std::string regex_error;
+                        if (!SedSafe::CompileRegex(cmd.find_regex, re, flags, &regex_error)) {
+                            error = "sed: invalid substitution regular expression: " + regex_error;
+                            return false;
                         }
                         bool substituted = false;
                         std::string translated_rep = SedStringUtils::TranslateReplacement(cmd.replacement);
@@ -624,7 +682,8 @@ void SedEngine::ProcessStream(std::istream& in, std::ostream& out) const {
                             explicitly_printed = true;
                         }
                     } catch (const std::regex_error& e) {
-                        std::cerr << "sed: regex error in substitution: " << e.what() << "\n";
+                        error = std::string("sed: regex error in substitution: ") + e.what();
+                        return false;
                     }
                     break;
                 }
@@ -639,6 +698,19 @@ void SedEngine::ProcessStream(std::istream& in, std::ostream& out) const {
 
         if (m_options.unbuffered) out.flush();
 
-        if (should_quit) break;
+        if (should_quit) {
+            m_quit = true;
+            break;
+        }
     }
+    if (in.bad()) {
+        error = "sed: error reading input stream";
+        return false;
+    }
+    out.flush();
+    if (!out) {
+        error = "sed: error writing output stream";
+        return false;
+    }
+    return true;
 }

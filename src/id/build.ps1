@@ -19,7 +19,7 @@ try {
     }
 
     Write-Host "[id] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 id.cpp -ladvapi32 -lnetapi32 -Wl,/subsystem:console -o id.exe
+    & clang++ -std=c++17 -O2 id.cpp id_app.cpp id_identity.cpp id_options.cpp id_reporter.cpp -ladvapi32 -lnetapi32 "-Wl,/subsystem:console" -o id.exe
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[id] Build failed."
         exit $LASTEXITCODE
@@ -28,10 +28,9 @@ try {
     Write-Host "[id] Build successful: id.exe"
 
     if ($Action -ne "noinstall") {
-        if (Test-Path "..\..\bin") {
-            Copy-Item -Force id.exe "..\..\bin\id.exe"
-            Write-Host "[id] Installed to ..\..\bin\id.exe"
-        }
+        New-Item -ItemType Directory -Force "..\..\bin" | Out-Null
+        Copy-Item -Force id.exe "..\..\bin\id.exe"
+        Write-Host "[id] Installed to ..\..\bin\id.exe"
     }
 }
 finally {

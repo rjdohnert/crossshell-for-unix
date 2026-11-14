@@ -1,36 +1,54 @@
 #include "string_utils.hpp"
 
-std::wstring StringUtils::ToWide(const std::string& str) {
-        if (str.empty()) return std::wstring();
-        int size_needed = MultiByteToWideChar(CP_UTF8, 0, &str[0], static_cast<int>(str.size()), NULL, 0);
-        std::wstring wstr(size_needed, 0);
-        MultiByteToWideChar(CP_UTF8, 0, &str[0], static_cast<int>(str.size()), &wstr[0], size_needed);
-        return wstr;
+#include <limits>
+
+bool StringUtils::ToWideUtf8(std::string_view input, std::wstring& output,
+                             std::wstring& error) {
+    output.clear();
+    if (input.size() > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+        input.find('\0') != std::string_view::npos) {
+        error = L"Input contains a NUL byte or exceeds the supported length.";
+        return false;
+    }
+    if (input.empty()) {
+        return true;
     }
 
-std::string StringUtils::ToUtf8(const std::wstring& wstr) {
-        if (wstr.empty()) return std::string();
-        int size_needed = WideCharToMultiByte(CP_UTF8, 0, &wstr[0], static_cast<int>(wstr.size()), NULL, 0, NULL, NULL);
-        std::string str(size_needed, 0);
-        WideCharToMultiByte(CP_UTF8, 0, &wstr[0], static_cast<int>(wstr.size()), &str[0], size_needed, NULL, NULL);
-        return str;
+    const int inputLength = static_cast<int>(input.size());
+    const int required = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                              input.data(), inputLength,
+                                              nullptr, 0);
+    if (required == 0) {
+        error = L"Input is not valid UTF-8.";
+        return false;
     }
 
-std::string StringUtils::Trim(std::string str) {
-        str.erase(0, str.find_first_not_of(" \t\r\n"));
-        str.erase(str.find_last_not_of(" \t\r\n") + 1);
-        return str;
+    output.resize(static_cast<size_t>(required));
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(),
+                            inputLength, output.data(), required) == 0) {
+        output.clear();
+        error = L"Input is not valid UTF-8.";
+        return false;
     }
+    return true;
+}
 
-std::vector<std::string> StringUtils::Split(const std::string& s, char delimiter) {
-        std::vector<std::string> tokens;
-        std::string token;
-        std::istringstream tokenStream(s);
-        while (std::getline(tokenStream, token, delimiter)) {
-            token = Trim(token);
-            if (!token.empty()) {
-                tokens.push_back(token);
-            }
+std::wstring StringUtils::Trim(std::wstring_view text) {
+    constexpr std::wstring_view whitespace = L" \t\r\n";
+    const size_t first = text.find_first_not_of(whitespace);
+    if (first == std::wstring_view::npos) {
+        return {};
+    }
+    const size_t last = text.find_last_not_of(whitespace);
+    return std::wstring(text.substr(first, last - first + 1));
+}
+
+std::wstring StringUtils::SafeText(std::wstring_view text) {
+    std::wstring safe(text);
+    for (wchar_t& character : safe) {
+        if (character < L' ' || character == 0x7f) {
+            character = L'?';
         }
-        return tokens;
     }
+    return safe;
+}

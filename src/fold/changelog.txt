@@ -1,0 +1,14 @@
+fold changes
+
+7.0.0
+- Replaced include fragments with named options, command-line, folding,
+  formatting, and application modules.
+- Corrected stdin handling for JSON, CSV, table, and pipe output.
+- Added UTF-8 display-column counting, including combining and wide
+  characters, while preserving byte-count mode.
+- Added JSON escaping, valid CSV quoting, explicit option and I/O errors, and
+  non-zero pipe-command status handling.
+- Restricted the implementation to Windows and removed the misleading Unix
+  build script.
+- Updated Windows build scripts to compile all modules and install fold.exe
+  into bin; updated usage documentation.

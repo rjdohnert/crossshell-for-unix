@@ -65,7 +65,7 @@ This is a brief overview of the tools in CrossShell for UNIX. For in-depth docum
 - [`autotool`](docs/autotool.md) — Bundles native automake, autoconf, libtool-style library orchestration, and build/port helper subcommands.
 - [`bc`](docs/bc.md) — Provides an arbitrary-precision calculator for arithmetic expressions.
 - [`cbasic`](docs/cbasic.md) — Runs BASIC programs with a lightweight interpreter.
-- [`cc`](docs/cc.md) — Intelligent Clang/GCC compiler wrapper that auto-detects a backend even off the system PATH and forwards standard flags.
+- [`cc`](docs/cc.md) — Windows compiler driver that locates Clang or GCC, forwards compiler arguments, and returns the backend's exit status.
 - [`crossforge`](docs/crossforge.md) — Provides a menu-driven console IDE with syntax highlighting, Rust/Go and native toolchain autodetection, WSL/SSH terminals, and sandboxed build/run/debug.
 - [`dc`](docs/dc.md) — Evaluates arbitrary-precision reverse-Polish arithmetic with stack, register, macro, radix, and scale operations.
 - [`kgdb`](docs/kgdb.md) — Launches or interacts with kernel debugging tools.
@@ -152,7 +152,7 @@ This is a brief overview of the tools in CrossShell for UNIX. For in-depth docum
 
 - [`auditctl`](docs/auditctl.md) — Displays and updates selected Windows audit policy classes.
 - [`chcon`](docs/chcon.md) — Changes security context labels on files.
-- [`getent`](docs/getent.md) — Looks up passwd, group, and host records from local and domain SAM databases.
+- [`getent`](docs/getent.md) — Looks up account, host, service, protocol, and network records from Windows sources.
 - [`groupadd`](docs/groupadd.md) — Creates a new local group definition.
 - [`groupdel`](docs/groupdel.md) — Deletes an existing local group definition.
 - [`groupmod`](docs/groupmod.md) — Modifies an existing local group definition.

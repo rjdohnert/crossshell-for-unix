@@ -7,6 +7,280 @@ cbasic compiles BASIC source to bytecode and executes it in a sandboxed VM,
 with an interactive REPL for program entry, editing, and debugging.
 
 --------------------------------------------------------------------------------
+v4.4 -- 2026-11-08
+--------------------------------------------------------------------------------
+
+INTEGRATED FULL-SCREEN TUI EDITOR
+---------------------------------
+* In-Terminal Full-Screen Code Editing:
+  - Added 'EDIT' (with no args in REPL) and 'cbasic edit [script.bas]' launching
+    a full-screen terminal text editor with arrow navigation, Backspace, Enter,
+    Ctrl+S save, and Ctrl+Q/Esc exit.
+  - Exiting editor in REPL automatically reloads updated lines into program memory.
+
+NATIVE MULTI-LINE RAW STRINGS / HERE-DOCS ("""...""")
+-----------------------------------------------------
+* Triple-Quoted Literal Strings:
+  - Lexer supports Python/Rust-style triple-quoted raw string literals ("""...""").
+  - Preserves newlines, quotation marks, and indentation without escaping.
+
+EMBEDDED MICRO-DATABASE SQL ENGINE (DB_OPEN, DB_EXEC, DB_QUERY$, DB_CLOSE)
+--------------------------------------------------------------------------
+* Zero-Dependency Embedded Database:
+  - Added DB_OPEN(filename$) opening or creating a persistent table store.
+  - Added DB_EXEC(handle, sql$) executing CREATE TABLE, INSERT INTO, and DELETE FROM.
+  - Added DB_QUERY$(handle, sql$) executing SELECT queries and returning JSON arrays.
+  - Added DB_CLOSE(handle) flushing tables to disk.
+
+BUILT-IN INTERACTIVE DEMOS GALLERY (--demo / DEMO)
+--------------------------------------------------
+* Instant Interactive Working Code:
+  - Added 'cbasic --demo [name]' CLI command and REPL 'DEMO [name]'.
+  - Includes built-in showcase programs: 'clock' (live digital clock), 'api' (REST
+    API + JSON dictionary demo), 'db' (embedded SQL database demo), and 'game'
+    (ANSI text-mode animation).
+
+NATIVE ZIP / ARCHIVE COMPRESSION (ZIP_PACK, ZIP_UNPACK)
+-------------------------------------------------------
+* Native Single-Statement Archive Handling:
+  - Added ZIP_PACK archive$, source$ to compress files/directories into .zip archives.
+  - Added ZIP_UNPACK archive$, destDir$ to extract .zip archives into directories.
+  - Uses the platform's native bsdtar backend with sandboxed path resolution.
+
+--------------------------------------------------------------------------------
+v4.3 -- 2026-11-08
+--------------------------------------------------------------------------------
+
+SYNTAX-HIGHLIGHTED TERMINAL OUTPUT
+----------------------------------
+* Visual ANSI Syntax Highlighting:
+  - Added ANSI color highlighting to REPL 'LIST' command. Keywords appear in bold
+    cyan, strings in green, numbers in yellow, comments in dark gray, labels in
+    magenta, and colons/operators in bright white.
+
+NATIVE HTTP WEB CLIENT (HTTP_GET$, HTTP_POST$)
+----------------------------------------------
+* Direct Web and API Connectivity:
+  - Added HTTP_GET$(url$) to perform HTTP and HTTPS GET requests natively.
+  - Added HTTP_POST$(url$, body$) to perform HTTP and HTTPS POST requests natively.
+  - Integrates seamlessly with JSON_GET$ and DICT functions for REST APIs.
+
+NATIVE DICTIONARIES & KEY-VALUE MAPS
+------------------------------------
+* Structured Key-Value Manipulation:
+  - Added DICT_SET statement and DICT_SET$(dict$, key$, val$) function to create
+    and update key-value pairs in JSON-formatted dictionary strings.
+  - Added DICT_GET$(dict$, key$) to retrieve values for keys.
+  - Added DICT_HAS(dict$, key$) returning -1 (True) or 0 (False).
+  - Added DICT_KEYS$(dict$) returning comma-separated list of keys.
+
+ANSI CANVAS & TEXT-MODE GRAPHICS
+--------------------------------
+* Terminal Screen and Cursor Control:
+  - Added CLS screen clearing with cursor home reset (1, 1).
+  - Added LOCATE row, col terminal cursor positioning using ANSI escape codes.
+  - Added COLOR fg [, bg] supporting 16 standard text colors (0-15) and reset (-1).
+  - Automatically enables Windows Console Virtual Terminal Processing on startup.
+
+STANDALONE BINARY BUNDLER (--bundle)
+------------------------------------
+* Self-Contained Executable Packaging:
+  - Added 'cbasic --bundle script.bas -o app.exe' to bundle any script directly
+    into a zero-dependency standalone binary.
+  - Bundled executables run immediately on launch without any CLI arguments or
+    external interpreter dependencies, passing CLI arguments to COMMAND$.
+
+--------------------------------------------------------------------------------
+v4.2 -- 2026-11-08
+--------------------------------------------------------------------------------
+
+IN-MEMORY CLI EVALUATION (-e / --eval)
+--------------------------------------
+* Direct Command-Line Code Execution:
+  - Added -e / --eval flag allowing one-line BASIC execution directly from
+    the command line (e.g. cbasic -e "PRINT 2 + 2") without creating a file.
+
+INTERACTIVE KEYWORD & SYMBOL HELP
+---------------------------------
+* Targeted Syntax & Reference Help:
+  - Added 'HELP <keyword>' in REPL and 'cbasic --help <keyword>' to display
+    concise usage signatures and descriptions for all BASIC keywords, control
+    structures, file I/O operations, and built-in functions.
+
+REPL AUTO-COMPLETION (TAB KEY)
+------------------------------
+* Interactive Word Completion:
+  - Pressing the Tab key in the interactive REPL line editor automatically
+    completes keywords and built-in functions from current line prefixes.
+
+SINGLE-STEP EXECUTION DEBUGGER (STEP)
+-------------------------------------
+* Interactive Stepping:
+  - Added 'STEP' command to REPL during active breakpoints. Executes the next
+    single program line and pauses with break notification for stepwise inspection.
+
+JSON DATA EXTRACTION (JSON_GET$)
+--------------------------------
+* Native JSON Key Introspection:
+  - Added JSON_GET$(json$, key$) built-in string function to parse and extract
+    scalar values, strings, arrays, or nested objects from JSON documents.
+
+--------------------------------------------------------------------------------
+v4.1 -- 2026-11-08
+--------------------------------------------------------------------------------
+
+RICH COMPILER DIAGNOSTICS
+-------------------------
+* Caret Error Pointers:
+  - Lexer now tracks 1-based token columns across lines.
+  - Compile-time diagnostic reports print the offending source line alongside
+    column-exact caret ('^') error pointers, dramatically reducing syntax debug time.
+
+STRUCTURED PROCEDURES & FUNCTIONS
+---------------------------------
+* Multi-line SUB Procedures:
+  - SUB Name(params...) ... END SUB syntax with parameter binding.
+  - Invoked via CALL Name(args) or bare SubName args.
+  - EXIT SUB statement for clean early procedure termination.
+* Multi-line FUNCTION Definitions:
+  - FUNCTION Name(params...) ... END FUNCTION syntax.
+  - Returns result via Name = expression assignment or EXIT FUNCTION.
+  - Usable inside standard arithmetic/string expressions.
+  - Automatic forward-call scanning allows calling procedures before definition.
+
+MODERN NON-NUMBERED SCRIPTS & SHEBANG
+-------------------------------------
+* Sequential Non-Numbered Script Execution:
+  - Supports modern script files without line numbers, retaining exact original
+    source order (10, 20, 30...) without reordering.
+  - Supports UNIX-style '#!...' shebang lines on line 1 for direct CLI execution.
+* 'run' Subcommand:
+  - Added support for 'cbasic run script.bas'.
+
+EXTENDED STRING HELPERS
+-----------------------
+* Built-in String Functions:
+  - TRIM$(s$): Removes whitespace from both beginning and end of strings.
+  - LTRIM$(s$): Removes leading whitespace.
+  - RTRIM$(s$): Removes trailing whitespace.
+  - REPLACE$(source$, find$, replacement$): Global substring replacement.
+
+CLI ARGUMENT INTROSPECTION
+--------------------------
+* COMMAND$ Built-in:
+  - COMMAND$ returns all trailing command-line arguments passed after the script
+    file, enabling CrossBASIC scripts to function as full CLI utilities.
+
+REPL ERGONOMICS
+----------------
+* EDIT Command:
+  - EDIT <line> pre-populates existing program lines into the interactive line
+    editor with full arrow/cursor navigation for fast, non-destructive editing.
+
+--------------------------------------------------------------------------------
+v4.0 -- 2026-11-08
+--------------------------------------------------------------------------------
+
+NUMERIC LITERALS & BUILT-IN FUNCTIONS (PHASE 4)
+-----------------------------------------------
+* Hexadecimal & Octal Numeric Literals:
+  - Added support for classic &H... hexadecimal literals (e.g. &HFF = 255) and
+    &O... octal literals (e.g. &O77 = 63).
+* Numeric & Conversion Built-ins:
+  - HEX$(n): Formats integer as uppercase hexadecimal string.
+  - OCT$(n): Formats integer as octal representation string.
+  - FIX(x): Truncates fractional part towards zero (standard BASIC fix function).
+  - CINT(x): Rounds floating point value to nearest integer.
+  - LOF(channel): Returns the length of an open file channel in bytes.
+
+EXTENDED FILE & CONSOLE I/O (PHASE 4)
+-------------------------------------
+* WRITE & WRITE# Statements:
+  - WRITE: Outputs comma-delimited values with string quotation to console.
+  - WRITE# channel, ...: Outputs comma-delimited quoted values to an open file.
+* LINE INPUT & LINE INPUT# Statements:
+  - LINE INPUT [prompt$;] var$: Reads an entire line from the console including commas.
+  - LINE INPUT# channel, var$: Reads a full line of text from an open input file.
+* KILL Statement:
+  - Added KILL filespec to delete files within the sandbox working directory.
+* General File Channel Flexibility:
+  - Full support for '#' channel prefixes across OPEN, CLOSE, PRINT#, WRITE#,
+    INPUT#, LINE INPUT#, LOF(), and EOF().
+
+STRUCTURED CONTROL FLOW & LABELS (PHASE 5)
+------------------------------------------
+* Alphanumeric Labels & Navigation:
+  - Named alphanumeric branch targets (e.g. MyLoop:, Handler:) for modern
+    structured program flow alongside traditional line numbers.
+  - Support for GOTO <label> and GOSUB <label> with compile-time resolution.
+* DO ... LOOP Family:
+  - DO WHILE <condition> ... LOOP (pre-test condition).
+  - DO UNTIL <condition> ... LOOP (pre-test termination).
+  - DO ... LOOP WHILE <condition> (post-test condition).
+  - DO ... LOOP UNTIL <condition> (post-test termination).
+  - EXIT DO: Immediate early exit from matching DO ... LOOP block.
+
+INTERACTIVE DEBUGGING & TRACING SUITE (PHASE 6)
+-----------------------------------------------
+* Program Breakpoints & Resumption:
+  - STOP statement pauses bytecode execution, recording the instruction pointer
+    and line number, and returns prompt to REPL.
+  - CONT command resumes paused program execution from the break point.
+* Variable Inspection:
+  - VARS REPL command dumps all active variables and current runtime values.
+* Program Line Tracing:
+  - TRON / TROFF statements toggle execution tracing inline during program runs.
+  - Outputs execution line progress in standard [line] notation.
+
+--------------------------------------------------------------------------------
+v3.9 -- 2026-11-08
+--------------------------------------------------------------------------------
+
+LANGUAGE INTERPRETATION & COMPATIBILITY
+---------------------------------------
+* Standardized Bitwise/Logical Semantics:
+  - Transitioned AND, OR, NOT, and added XOR to standard Microsoft / GW-BASIC
+    integer bitwise evaluation when operating on numeric values.
+  - Relational comparisons (=, <, >, <=, >=, <>) now return -1.0 for TRUE
+    and 0.0 for FALSE, matching classic MS-BASIC truth-value conventions while
+    preserving boolean truthiness in conditional statements.
+
+* SQR Alias:
+  - Added SQR as a first-class alias for SQRT, restoring full compatibility
+    with classic BASIC programs and math routines.
+
+* Print Shorthand:
+  - Added '?' as a direct lexer shorthand for the PRINT statement.
+
+* Structured Control Flow:
+  - Implemented WHILE <condition> ... WEND loops.
+  - Implemented EXIT FOR statement for clean early termination of FOR...NEXT loops.
+
+* New Statements:
+  - SWAP var1, var2: Exchanges the contents of two variables or strings.
+  - SLEEP [seconds]: Pauses program execution without CPU-intensive busy loops.
+  - RANDOMIZE [seed]: Seeds the Mersenne Twister PRNG generator.
+
+REPL ERGONOMICS & INTERACTIVE TOOLING
+-------------------------------------
+* Scoped Program Listing (LIST):
+  - Added support for line ranges: LIST <line>, LIST <start>-<end>,
+    LIST -<end>, and LIST <start>-.
+
+* Range Deletion (DELETE):
+  - Added the DELETE <line> and DELETE <start>-<end> command to delete
+    individual lines or ranges of lines without manual iteration.
+
+* Directory Listing (FILES / DIR):
+  - Added FILES and DIR commands in the REPL to inspect files and file sizes
+    in the sandbox working directory without exiting the session.
+
+* In-Line Command Editing:
+  - Upgraded readReplLine with full interactive navigation: Left/Right arrow
+    cursor movement, Home (line start), End (line end), and Delete key support,
+    allowing in-place typo correction and edits.
+
+--------------------------------------------------------------------------------
 v3.8 -- 2026-10-31
 --------------------------------------------------------------------------------
 

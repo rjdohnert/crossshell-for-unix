@@ -149,8 +149,11 @@ std::vector<std::string> ScriptParser::split_statements(const std::string& scrip
     return stmts;
 }
 
-std::vector<SedCommand> ScriptParser::parse(const std::string& script_text) const {
-    std::vector<SedCommand> commands;
+bool ScriptParser::parse(const std::string& script_text,
+                         std::vector<SedCommand>& commands,
+                         std::string& error) const {
+    commands.clear();
+    error.clear();
     std::vector<std::string> raw_stmts = split_statements(script_text);
 
     for (const auto& raw_stmt : raw_stmts) {
@@ -180,17 +183,26 @@ std::vector<SedCommand> ScriptParser::parse(const std::string& script_text) cons
                 idx = close_slash + 1;
             }
         } else if (std::isdigit(static_cast<unsigned char>(stmt.front()))) {
-            size_t p = 0;
-            cmd.addr.line1 = std::stoll(stmt, &p);
-            idx = p;
-            if (idx < stmt.size() && stmt[idx] == ',') {
-                idx++;
-                size_t p2 = 0;
-                cmd.addr.line2 = std::stoll(stmt.substr(idx), &p2);
-                idx += p2;
-                cmd.addr.type = Address::LINE_RANGE;
-            } else {
-                cmd.addr.type = Address::SINGLE_LINE;
+            try {
+                size_t p = 0;
+                cmd.addr.line1 = std::stoll(stmt, &p);
+                idx = p;
+                if (idx < stmt.size() && stmt[idx] == ',') {
+                    idx++;
+                    size_t p2 = 0;
+                    cmd.addr.line2 = std::stoll(stmt.substr(idx), &p2);
+                    idx += p2;
+                    if (cmd.addr.line2 < cmd.addr.line1) {
+                        error = "line range ends before it starts: " + stmt;
+                        return false;
+                    }
+                    cmd.addr.type = Address::LINE_RANGE;
+                } else {
+                    cmd.addr.type = Address::SINGLE_LINE;
+                }
+            } catch (const std::exception&) {
+                error = "invalid line address: " + stmt;
+                return false;
             }
         } else if (stmt.find(':') != std::string::npos && (!stmt.empty() && (stmt.front() == '.' || stmt.find("==") != std::string::npos || stmt.find(">=") != std::string::npos || stmt.find("<=") != std::string::npos))) {
             size_t colon = stmt.find(':');
@@ -205,16 +217,20 @@ std::vector<SedCommand> ScriptParser::parse(const std::string& script_text) cons
         std::string op_part = stmt.substr(idx);
 
         // 2. Parse Commands
-        if (!op_part.empty() && op_part.front() == 'd') {
+        if (op_part == "d") {
             cmd.type = CommandType::DELETE_LINE;
-        } else if (!op_part.empty() && op_part.front() == 'p') {
+        } else if (op_part == "p") {
             cmd.type = CommandType::PRINT_LINE;
-        } else if (!op_part.empty() && op_part.front() == 'q') {
+        } else if (op_part == "q") {
             cmd.type = CommandType::QUIT;
         } else if (op_part.rfind("del ", 0) == 0 || op_part.rfind("unset ", 0) == 0) {
             cmd.type = CommandType::DEL_PROPERTY;
             size_t sp = op_part.find(' ');
             cmd.path = trim(op_part.substr(sp + 1));
+            if (cmd.path.empty() || cmd.path.front() != '.') {
+                error = "invalid property path in command: " + stmt;
+                return false;
+            }
         } else if (op_part.rfind("set ", 0) == 0) {
             cmd.type = CommandType::SET_PROPERTY;
             size_t eq = op_part.find('=');
@@ -222,9 +238,21 @@ std::vector<SedCommand> ScriptParser::parse(const std::string& script_text) cons
                 cmd.path = trim(op_part.substr(4, eq - 4));
                 cmd.set_val = parse_scalar_literal(trim(op_part.substr(eq + 1)));
             }
+            if (eq == std::string::npos || cmd.path.empty() || cmd.path.front() != '.') {
+                error = "invalid set command: " + stmt;
+                return false;
+            }
         } else if (!op_part.empty() && op_part.front() == 's') {
             cmd.type = CommandType::SUBSTITUTE;
+            if (op_part.size() < 2) {
+                error = "malformed substitution command: " + stmt;
+                return false;
+            }
             char delim = op_part.size() > 1 ? op_part[1] : '/';
+            if (std::isalnum(static_cast<unsigned char>(delim)) || std::isspace(static_cast<unsigned char>(delim)) || delim == '\\') {
+                error = "invalid substitution delimiter in command: " + stmt;
+                return false;
+            }
             std::vector<std::string> tokens;
             std::string current;
             size_t i = 2;
@@ -264,8 +292,14 @@ std::vector<SedCommand> ScriptParser::parse(const std::string& script_text) cons
                 tokens.push_back(current);
             }
 
+            const bool field_substitution = !tokens.empty() && !tokens[0].empty() && tokens[0].front() == '.';
+            const size_t required_tokens = field_substitution ? 3 : 2;
+            if (tokens.size() < required_tokens) {
+                error = "incomplete substitution command: " + stmt;
+                return false;
+            }
             std::string flags_token = "";
-            if (!tokens.empty() && !tokens[0].empty() && tokens[0].front() == '.') {
+            if (field_substitution) {
                 cmd.path = tokens[0];
                 if (tokens.size() > 1) cmd.find_regex = tokens[1];
                 if (tokens.size() > 2) cmd.replacement = tokens[2];
@@ -280,10 +314,17 @@ std::vector<SedCommand> ScriptParser::parse(const std::string& script_text) cons
                 if (f == 'g') cmd.flag_global = true;
                 if (f == 'i') cmd.flag_ignore_case = true;
                 if (f == 'p') cmd.flag_print = true;
+                if (f != 'g' && f != 'i' && f != 'p') {
+                    error = "unsupported substitution flag in command: " + stmt;
+                    return false;
+                }
             }
+        } else {
+            error = "unknown or malformed command: " + stmt;
+            return false;
         }
 
         commands.push_back(cmd);
     }
-    return commands;
+    return true;
 }

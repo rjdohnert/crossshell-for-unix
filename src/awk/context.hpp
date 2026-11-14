@@ -39,10 +39,20 @@
 #include <string>
 #include <vector>
 
+struct AwkRule {
+    std::string pattern;
+    std::string action;
+};
+
 struct AwkOptions {
     std::string fs = " ";                   // Field separator
     std::string ofs = " ";                  // Output field separator
     bool has_header = false;                // -H Header mode
+    bool is_csv = false;                    // --csv RFC 4180 CSV mode
+    bool raw_bytes = false;                 // --bytes raw byte string mode (disables UTF-8)
+    bool inplace_edit = false;              // --inplace in-place file editing
+    std::string inplace_ext = "";           // Backup extension for --inplace
+    bool check_syntax = false;              // --check dry-run syntax verification
     bool json_only = false;                 // -j
     bool text_only = false;                 // -t
     bool ignore_case = false;               // -i
@@ -51,6 +61,7 @@ struct AwkOptions {
     std::string print_fmt = "";             // -p
     std::string begin_action = "";          // -B
     std::string end_action = "";            // -E
+    std::vector<AwkRule> rules;
     std::map<std::string, Value> user_vars; // -v
     std::vector<std::string> source_scripts;// -e / --source
     bool posix_mode = false;
@@ -88,6 +99,27 @@ struct RecordContext {
     Value parsed_obj;
     bool is_object = false;
     const AwkOptions* opts = nullptr;
+
+    // Runtime state & variable scoping (Suggestion 3 & 7)
+    std::map<std::string, Value> global_vars;
+    std::vector<std::map<std::string, Value>> local_scopes;
+
+    // Stream aggregations (Improvement 4)
+    std::vector<double> stream_data;
+    void collect_val(double d) { stream_data.push_back(d); }
+    [[nodiscard]] double get_sum() const;
+    [[nodiscard]] double get_min() const;
+    [[nodiscard]] double get_max() const;
+    [[nodiscard]] double get_avg() const;
+    [[nodiscard]] double get_count() const { return static_cast<double>(stream_data.size()); }
+
+    void push_scope();
+    void pop_scope();
+    void set_local_var(const std::string& name, const Value& val);
+    void set_var(const std::string& name, const Value& val);
+    void set_nested_var(const std::string& base_var, const std::vector<std::string>& keys, const Value& val);
+
+    static std::vector<std::string> ParseCsvLine(const std::string& line, char delim = ',');
 
     void load(const std::string& line, const AwkOptions& options, long long rec_nr, long long rec_fnr, const std::string& fname);
     [[nodiscard]] Value resolve(const std::string& raw_token) const;

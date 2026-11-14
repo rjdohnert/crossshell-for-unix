@@ -46,12 +46,18 @@ namespace SedSafe {
         return true;
     }
 
-    inline bool CompileRegex(const std::string& pattern, std::regex& re, std::regex::flag_type flags = std::regex::ECMAScript) {
-        if (pattern.size() > 4096) return false;
+    inline bool CompileRegex(const std::string& pattern, std::regex& re,
+                             std::regex::flag_type flags = std::regex::ECMAScript,
+                             std::string* error = nullptr) {
+        if (pattern.size() > 4096) {
+            if (error) *error = "pattern exceeds the 4096-byte limit";
+            return false;
+        }
         try {
             re = std::regex(pattern, flags);
             return true;
-        } catch (const std::regex_error&) {
+        } catch (const std::regex_error& ex) {
+            if (error) *error = ex.what();
             return false;
         }
     }

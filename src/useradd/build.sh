@@ -12,12 +12,12 @@ for arg in "$@"; do
     esac
 done
 if command -v clang++ >/dev/null 2>&1; then
-    clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "$TOOL_NAME.exe" $SOURCE_FILES -lnetapi32 -ladvapi32
+    clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "$TOOL_NAME.exe" $SOURCE_FILES -lnetapi32 -ladvapi32 -lshell32
 elif command -v g++ >/dev/null 2>&1; then
-    g++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX   -o "$TOOL_NAME.exe" $SOURCE_FILES -lnetapi32 -ladvapi32
+    g++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX   -o "$TOOL_NAME.exe" $SOURCE_FILES -lnetapi32 -ladvapi32 -lshell32
 elif command -v cl.exe >/dev/null 2>&1; then
     export MSYS_NO_PATHCONV=1
-    cl.exe /nologo /std:c++17 /O2 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:$TOOL_NAME.exe" $SOURCE_FILES netapi32.lib advapi32.lib
+    cl.exe /nologo /std:c++17 /O2 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:$TOOL_NAME.exe" $SOURCE_FILES netapi32.lib advapi32.lib shell32.lib
 else
     echo "No suitable Windows C++ compiler found (clang++, g++, or cl.exe required)." >&2
     exit 1

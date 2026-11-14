@@ -13,13 +13,19 @@ enum class SyntaxTokenType {
     OPEN, CLOSE, PRINT_FILE, INPUT_FILE,
     CLS, LOCATE, COLOR, SCREEN, LINE, PSET, PLAY, SOUND,
     FIELD, GET, PUT,
+    SWAP, SLEEP, RANDOMIZE,
+    WHILE, WEND, EXIT,
+    DO, LOOP, UNTIL,
+    WRITE, WRITE_FILE,
+    STOP, CONT, TRON, TROFF,
+    SUB, FUNCTION, CALL, DICT_SET,
     END, REM, HELP, VERSION, SAVE, LOAD, LIST, RUN, NEW, POKE,
     PLUS, MINUS, STAR, SLASH, BACKSLASH, MOD, EQUAL, LESS, GREATER,
     CARET,
     LESS_EQUAL, GREATER_EQUAL, NOT_EQUAL,
-    AND, OR, NOT,
+    AND, OR, NOT, XOR,
     LEFT_PAREN, RIGHT_PAREN, COMMA, SEMICOLON,
-    COLON, NEWLINE, END_OF_FILE
+    HASH, COLON, NEWLINE, END_OF_FILE
 };
 
 struct Token {
@@ -28,6 +34,7 @@ struct Token {
     std::string rawLexeme;
     Value value;
     int line;
+    int column = 1;
 };
 
 std::vector<Token> tokenizeSource(std::string source);

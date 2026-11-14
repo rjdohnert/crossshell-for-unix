@@ -8,4 +8,6 @@ public:
     static bool IsPipeActive();
 
     static int ProcessBatchPipe(const ModOptions& baseOpt);
+
+    static bool ReadPassword(std::string& password, std::string& error);
 };

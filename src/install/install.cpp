@@ -1,81 +1,28 @@
-/*
- * BSD 3-Clause License
- *
- * Copyright (c) 2026, Roberto J Dohnert
- * All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the documentation
- *    and/or other materials provided with the distribution.
- * 3. Neither the name of the project nor the names of its contributors may be
- *    used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.
- */
-
 #define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#include <Windows.h>
+
+#include "install_engine.hpp"
+#include "install_manual.hpp"
+#include "install_options.hpp"
+
 #include <iostream>
-#include <fstream>
-#include <string>
-#include <string_view>
-#include <vector>
-#include <queue>
-#include <thread>
-#include <mutex>
-#include <condition_variable>
-#include <chrono>
-#include <filesystem>
-#include <iomanip>
-#include <sstream>
-#include <algorithm>
-#include <atomic>
-
-namespace fs = std::filesystem;
-
-#include "install_module_01_options.inc"
-#include "install_module_02_stats.inc"
-#include "install_module_03_matcher.inc"
-#include "install_module_04_reporter.inc"
-#include "install_module_05_engine.inc"
-#include "install_module_06_manual.inc"
-#include "install_module_07_parser.inc"
+#include <utility>
 
 int main(int argc, char* argv[]) {
     SetConsoleOutputCP(CP_UTF8);
-    RobocopyOptions options;
-
-    if (!CliParser::parse(argc, argv, options)) {
+    InstallOptions options;
+    std::string error;
+    if (!InstallOptionsParser::Parse(argc, argv, options, error)) {
+        std::cerr << error << "\nTry 'install --help' for more information.\n";
         return 16;
     }
-
-    if (options.show_help) {
-        std::cout << HELP_MANUAL;
+    if (options.showHelp) {
+        PrintInstallManual();
         return 0;
     }
-
-    if (options.show_version) {
-        std::cout << "install 2.0\n";
+    if (options.showVersion) {
+        InstallOptionsParser::PrintVersion();
         return 0;
     }
-
-    RobocopyEngine engine(options);
-    return engine.execute();
+    return InstallEngine(std::move(options)).Execute();
 }

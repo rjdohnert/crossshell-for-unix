@@ -33,7 +33,8 @@ void CommandLineParser::PrintHelp() {
             Move the existing home directory contents to the new -d location.
 
         -g, --gid, --group GROUP
-            Set the primary local group.
+            Ensure membership in the named local group. Windows local accounts
+            do not have a POSIX-style primary group.
 
         -G, --groups GROUPS
             Set supplementary groups as a comma-separated list.
@@ -48,7 +49,8 @@ void CommandLineParser::PrintHelp() {
             Unlock the password and re-enable the account.
 
         -p, --password PASSWORD
-            Assign a new cleartext password.
+            Not accepted because command-line passwords can be exposed. Use
+            --stdin-password instead.
 
         -f, --force-password-change
             Require a password change at next logon.
@@ -61,10 +63,14 @@ void CommandLineParser::PrintHelp() {
 
         --pipe
             Read records as <username>:<key>=<value>,<key>=<value>. Supported keys
-            include comment, fullname, homedir, pass, groups, and lock.
+            include comment, fullname, homedir, pass, groups, group, lock, login,
+            movehome, mustchange, and neverexpires. Separate group names with
+            semicolons. Passwords in records are sensitive; restrict access to
+            any source that supplies them.
 
         --stdin-password
-            Read a single user's new password from standard input.
+            Read one password from the console without echo, or from one
+            redirected UTF-8 input line.
 
         -v, --verbose
             Enable detailed step-by-step diagnostic output.
@@ -77,9 +83,9 @@ void CommandLineParser::PrintHelp() {
 
     EXIT STATUS
         0          Success.
-        1          General failure or user account not found.
+        1          Account modification failed.
         2          Invalid command syntax or usage.
-        12         Access denied; an elevated administrative shell is required.
+        4          Standard-input read/configuration error in batch mode.
 
     EXAMPLES
         usermod -l jsmith --full-name "John Smith" jdoe
@@ -94,8 +100,8 @@ void CommandLineParser::PrintHelp() {
         usermod -a -G "Administrators,Remote Desktop Users" jsmith
             Append a user to two supplementary groups.
 
-        powershell -Command "Read-Host -AsSecureString" | usermod --stdin-password jsmith
-            Supply a password dynamically through standard input.
+        usermod --stdin-password jsmith
+            Enter a password at the hidden console prompt.
 
         echo jsmith:lock=true,comment=Suspended | usermod --pipe --verbose
             Apply batch modifications from a configuration stream.

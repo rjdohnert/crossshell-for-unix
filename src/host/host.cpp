@@ -29,36 +29,7 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifndef UNICODE
-#define UNICODE
-#endif
-#ifndef _UNICODE
-#define _UNICODE
-#endif
-
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windns.h>
-
-#include <iostream>
-#include <fcntl.h>
-#include <io.h>
-#include <string>
-#include <sstream>
-#include <vector>
-#include <memory>
-#include <cstdio>
-
-#pragma comment(lib, "dnsapi.lib")
-#pragma comment(lib, "ws2_32.lib")
-
-#include "host_module_01_models.inc"
-#include "host_module_02_options.inc"
-#include "host_module_03_resolver.inc"
-#include "host_module_04_reporter.inc"
-#include "host_module_05_app.inc"
+#include "host_app.hpp"
 
 int wmain(int argc, wchar_t* argv[]) {
     HostApplication app;

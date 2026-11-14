@@ -16,10 +16,10 @@ fi
 
 echo "[host] Compiling with clang++..."
 if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 host.cpp -ldnsapi -lws2_32 -Wl,/subsystem:console -o host.exe
+    clang++ -std=c++17 -O2 host.cpp host_app.cpp host_options.cpp host_reporter.cpp host_resolver.cpp -ldnsapi -lws2_32 -Wl,/subsystem:console -o host.exe
     TARGET="host.exe"
 else
-    clang++ -std=c++17 -O2 host.cpp -ldnsapi -lws2_32 -o host
+    clang++ -std=c++17 -O2 host.cpp host_app.cpp host_options.cpp host_reporter.cpp host_resolver.cpp -ldnsapi -lws2_32 -o host
     TARGET="host"
 fi
 

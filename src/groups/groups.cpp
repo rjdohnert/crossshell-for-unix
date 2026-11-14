@@ -29,48 +29,22 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-
-#include <windows.h>
-#include <lm.h>
-#include <sddl.h>
-#include <io.h>
+#include "groups_app.hpp"
+#include "groups_cli.hpp"
 
 #include <iostream>
 #include <string>
-#include <string_view>
-#include <vector>
-#include <sstream>
-#include <memory>
-#include <iomanip>
-#include <algorithm>
-#include <set>
+#include <utility>
 
-#pragma comment(lib, "netapi32.lib")
-#pragma comment(lib, "advapi32.lib")
-
-namespace Utility {
-
-#include "groups_module_01_converter.inc"
-#include "groups_module_02_options.inc"
-#include "groups_module_03_query.inc"
-#include "groups_module_04_parser.inc"
-#include "groups_module_05_app.inc"
-
-} // namespace Utility
-
-int main(int argc, char* argv[]) {
-    try {
-        auto options = Utility::CommandLineParser::Parse(argc, argv);
-        Utility::GroupsApplication app(std::move(options));
-        return app.Run();
-    } catch (const std::exception& ex) {
-        std::cerr << "groups: fatal error: " << ex.what() << "\n";
-        return 1;
-    } catch (...) {
-        std::cerr << "groups: unknown fatal error occurred.\n";
-        return 1;
+int wmain(int argc, wchar_t* argv[]) {
+    CommandOptions options;
+    std::wstring error;
+    if (!CommandLineParser::Parse(argc, argv, options, error)) {
+        std::wcerr << L"groups: " << error << L'\n'
+                   << L"Try 'groups --help' for more information.\n";
+        return 2;
     }
+
+    GroupsApplication application(std::move(options));
+    return application.Run();
 }

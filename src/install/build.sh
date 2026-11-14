@@ -15,19 +15,18 @@ if ! command -v clang++ >/dev/null 2>&1; then
 fi
 
 echo "[install] Compiling with clang++..."
-if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 install.cpp -Wl,/subsystem:console -o install.exe
-    TARGET="install.exe"
-else
-    clang++ -std=c++17 -O2 install.cpp -o install
-    TARGET="install"
+if [[ "$OSTYPE" != "msys" && "$OSTYPE" != "cygwin" && "$OSTYPE" != "win32" ]]; then
+    echo "[install] Error: this utility requires the Windows API." >&2
+    exit 1
 fi
+
+clang++ -std=c++17 -O2 install.cpp install_engine.cpp install_matcher.cpp install_manual.cpp install_options.cpp install_reporter.cpp -Wl,/subsystem:console -o install.exe
+TARGET="install.exe"
 
 echo "[install] Build successful: $TARGET"
 
 if [ "$1" != "noinstall" ]; then
-    if [ -d "../../bin" ]; then
-        cp -f "$TARGET" "../../bin/"
-        echo "[install] Installed to ../../bin/$TARGET"
-    fi
+    mkdir -p "../../bin"
+    cp -f "$TARGET" "../../bin/"
+    echo "[install] Installed to ../../bin/$TARGET"
 fi

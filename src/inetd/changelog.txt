@@ -1,0 +1,6 @@
+2.0.0
+- Split configuration parsing, logging, service handling, server, and application code into compiled modules.
+- Added strict quoted-field parsing, config validation, --check-config, and checked command-line options.
+- Replaced socket-handle inheritance with a TCP stdin/stdout pipe relay; external UDP is explicitly rejected.
+- Added partial-send handling, exclusive listener binding, worker shutdown, and removed the unconditional administrator requirement.
+- Updated build scripts to install inetd.exe into bin.

@@ -1,0 +1,10 @@
+host changelog
+
+Improvements
+- Replaced included implementation fragments with independently compiled
+  options, resolver, reporter, and application modules.
+- Implemented A, AAAA, CNAME, MX, NS, PTR, and TXT queries, type selection,
+  all-record queries, and custom IPv4 DNS servers.
+- Added robust JSON, CSV, table, and standard output formatting.
+- Report DNS lookup, output, and pipe-command failures with nonzero exit status.
+- Added argument validation, documentation, and regression tests.

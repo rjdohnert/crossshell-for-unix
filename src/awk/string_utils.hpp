@@ -54,6 +54,8 @@ namespace AwkSafe {
 class StringUtils {
 public:
     static std::string JsonEscape(const std::string& value);
+    static size_t Utf8Length(const std::string& str);
+    static std::string Utf8Substr(const std::string& str, size_t start_1based, size_t length);
 
 #ifdef _WIN32
     static std::string WideUtf8(const wchar_t* value);

@@ -9,6 +9,4 @@ public:
 
 private:
     static bool UpdateGroups(const ModOptions& opt, std::string& errorMessage);
-
-    static std::string FormatNetError(NET_API_STATUS status);
 };

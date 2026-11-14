@@ -27,17 +27,26 @@ class Evaluator {
     static std::string trim(const std::string& s);
 
 public:
-    [[nodiscard]] bool eval_condition(const std::string& expr, const Value& obj) const;
-    [[nodiscard]] bool match_address(const Address& addr, long long line_nr, const std::string& line, const Value& obj) const;
+    [[nodiscard]] bool eval_condition(const std::string& expr, const Value& obj,
+                                      bool extended_regex, std::string& error) const;
+    [[nodiscard]] bool match_address(const Address& addr, long long line_nr,
+                                     const std::string& line, const Value& obj,
+                                     bool extended_regex, std::string& error) const;
 };
 
 class SedEngine {
 public:
     SedEngine(const std::vector<SedCommand>& commands, const SedOptions& options);
-    void ProcessStream(std::istream& in, std::ostream& out) const;
+    [[nodiscard]] bool valid() const;
+    [[nodiscard]] const std::string& error() const;
+    [[nodiscard]] bool finished() const;
+    [[nodiscard]] bool ProcessStream(std::istream& in, std::ostream& out, std::string& error) const;
 
 private:
     const std::vector<SedCommand>& m_commands;
     const SedOptions& m_options;
     Evaluator m_evaluator;
+    std::string m_error;
+    mutable long long m_global_line_nr = 0;
+    mutable bool m_quit = false;
 };

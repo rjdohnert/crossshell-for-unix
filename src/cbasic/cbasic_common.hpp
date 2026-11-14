@@ -19,3 +19,4 @@ std::string ensureExtension(std::string filename, const std::string& defaultExt 
 void printErrorLine(const std::string& message);
 void printHelp();
 void printVersion();
+void printKeywordHelp(const std::string& keyword);

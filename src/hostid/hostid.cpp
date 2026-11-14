@@ -29,28 +29,7 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
-
-#include <iostream>
-#include <iomanip>
-#include <string>
-#include <sstream>
-#include <vector>
-#include <memory>
-#include <fcntl.h>
-#include <io.h>
-#include <cstdio>
-
-#pragma comment(lib, "Ws2_32.lib")
-#pragma comment(lib, "Advapi32.lib")
-
-#include "hostid_module_01_generator.inc"
-#include "hostid_module_02_options.inc"
-#include "hostid_module_03_reporter.inc"
-#include "hostid_module_04_app.inc"
+#include "hostid_app.hpp"
 
 int main(int argc, char* argv[]) {
     HostidApplication app;

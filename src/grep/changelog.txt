@@ -1,0 +1,14 @@
+grep changes
+
+2026-11-14
+- Reorganized grep into separate utility, JSON, option parsing, evaluation,
+  search, stream processing, and application modules.
+- Added POSIX basic and extended regular-expression modes; -E selects extended
+  expressions, while basic expressions remain the default.
+- Invalid regular expressions now report an error and exit with status 2 instead
+  of silently matching every line.
+- Added repeatable -f pattern files and improved fixed-string matching,
+  including case-insensitive searches.
+- Added a PowerShell regression test suite for regex modes, pattern files,
+  errors, and output-option interactions.
+- Updated build scripts, added CMake support, and refreshed docs/grep.md.

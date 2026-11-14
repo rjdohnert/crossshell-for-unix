@@ -3,10 +3,9 @@
 #include "userdel.hpp"
 
 struct DeleteOptions {
-    std::string username;
+    std::wstring username;
     bool removeHomeAndProfile = false;
     bool force = false;
     bool verbose = false;
     bool pipeMode = false;
-    std::string rootDir = "";
 };

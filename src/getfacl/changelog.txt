@@ -1,0 +1,19 @@
+getfacl changes
+===============
+
+- Replaced the seven source include fragments with the concise model.hpp,
+  win_acl, format, cli, and app modules.
+- Switched to the Unicode Windows entry point and strict UTF-8 conversion for
+  paths read from standard input.
+- Read DACLs from opened handles and honor physical versus logical symlink
+  handling.
+- Corrected numeric SID principal classification and dynamically resolve
+  account names.
+- Report null and absent DACLs distinctly and preserve every ACE's type, mask,
+  flags, SID, and raw bytes, including ACE types not mapped to POSIX rwx.
+- Separated Windows ACE inheritance from POSIX default-ACL terminology and
+  made tabular, numeric, and skip-base output behavior explicit.
+- Bounded standard-input lines, validated options, and added recursive
+  symlink-cycle protection with actionable errors.
+- Updated documentation and build/install scripts; normal builds place
+  getfacl.exe in bin\, and the installer requires it.

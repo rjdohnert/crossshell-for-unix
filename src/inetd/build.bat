@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [inetd] Compiling with clang++...
-clang++ -std=c++17 -O2 inetd.cpp -lws2_32 -lshell32 -ladvapi32 -Wl,/subsystem:console -o inetd.exe
+clang++ -std=c++17 -O2 inetd.cpp inetd_app.cpp inetd_config.cpp inetd_logger.cpp inetd_server.cpp inetd_services.cpp -lws2_32 -Wl,/subsystem:console -o inetd.exe
 if errorlevel 1 (
     echo [inetd] Build failed.
     popd
@@ -23,10 +23,14 @@ if errorlevel 1 (
 echo [inetd] Build successful: inetd.exe
 
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y inetd.exe "..\..\bin\inetd.exe" >nul
-    echo [inetd] Installed to ..\..\bin\inetd.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+copy /y inetd.exe "..\..\bin\inetd.exe" >nul
+if errorlevel 1 (
+    echo [inetd] Failed to install executable to ..\..\bin\inetd.exe
+    popd
+    exit /b 1
 )
+echo [inetd] Installed to ..\..\bin\inetd.exe
 
 :skip_install
 popd

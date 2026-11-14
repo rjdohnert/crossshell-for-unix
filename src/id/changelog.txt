@@ -1,0 +1,5 @@
+2.0.0
+- Split account lookup, option parsing, reporting, and application code into compiled modules.
+- Reported token and account-management failures explicitly; resolved named accounts' primary groups instead of guessing from the first local group.
+- Added complete JSON control escaping, CSV quoting, checked pipe output, and grouped short options.
+- Updated build scripts to install id.exe into bin.

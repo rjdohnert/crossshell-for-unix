@@ -7,13 +7,13 @@ if /I "%~1"=="clean" goto :clean
 
 where clang++ >nul 2>nul
 if errorlevel 1 (
-    echo [fold] Error: clang++ not found in PATH.
+    echo [fold] Error: the Windows clang++ compiler was not found in PATH.
     popd
     exit /b 1
 )
 
 echo [fold] Compiling with clang++...
-clang++ -std=c++17 -O2 fold.cpp -Wl,/subsystem:console -o fold.exe
+clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX fold.cpp cli.cpp fold_engine.cpp fold_format.cpp app.cpp -Wl,/subsystem:console -o fold.exe
 if errorlevel 1 (
     echo [fold] Build failed.
     popd
@@ -23,10 +23,19 @@ if errorlevel 1 (
 echo [fold] Build successful: fold.exe
 
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y fold.exe "..\..\bin\fold.exe" >nul
-    echo [fold] Installed to ..\..\bin\fold.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+if errorlevel 1 (
+    echo [fold] Could not create bin.
+    popd
+    exit /b 1
 )
+copy /y fold.exe "..\..\bin\fold.exe" >nul
+if errorlevel 1 (
+    echo [fold] Installation to bin failed.
+    popd
+    exit /b 1
+)
+echo [fold] Installed to ..\..\bin\fold.exe
 
 :skip_install
 popd

@@ -29,32 +29,7 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <iphlpapi.h>
-
-#include <iostream>
-#include <fcntl.h>
-#include <io.h>
-#include <iomanip>
-#include <string>
-#include <vector>
-#include <sstream>
-#include <chrono>
-#include <memory>
-
-#pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "iphlpapi.lib")
-#pragma comment(lib, "advapi32.lib")
-
-#include "hostmap_module_01_helpers.inc"
-#include "hostmap_module_02_models.inc"
-#include "hostmap_module_03_collector.inc"
-#include "hostmap_module_04_options.inc"
-#include "hostmap_module_05_reporter.inc"
-#include "hostmap_module_06_app.inc"
+#include "hostmap_app.hpp"
 
 int main(int argc, char* argv[]) {
     HostmapApplication app;

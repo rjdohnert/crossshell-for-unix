@@ -1,8 +1,8 @@
 #pragma once
 
-#include "useradd.hpp"
+#include "command_line_parser.hpp"
 
 class Application {
 public:
-    int Run(int argc, char* argv[]);
+    int Run(int argc, wchar_t* argv[]);
 };

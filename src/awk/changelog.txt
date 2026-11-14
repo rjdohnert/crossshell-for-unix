@@ -1,0 +1,9 @@
+awk changes
+
+2026-11-14
+- Added ordered pattern/action rule handling so a program can contain multiple
+  rules and every matching rule executes for each input record.
+- Preserved multiple BEGIN and END blocks from inline programs and script files.
+- Added default record printing for pattern-only rules and per-record execution
+  for actions without a pattern.
+- Updated docs/awk.md with rule ordering, usage, options, and compatibility notes.

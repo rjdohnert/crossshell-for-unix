@@ -1,0 +1,14 @@
+useradd changes
+===============
+
+- Replaced narrow argument handling with Unicode command-line parsing and strict validation.
+- Routed Unicode arguments through CommandLineToArgvW and linked Shell32 in all build scripts.
+- Rejected unknown, missing, conflicting, unsupported, and misleading options.
+- Removed plaintext command-line password support; added bounded hidden-console and redirected-stdin password input.
+- Added expiration-date, full-name, home-directory, skeleton, disabled-account, password-expiry, and local-group handling.
+- Reworked batch input to preserve empty fields, support quoted values, validate UTF-8, enforce a 64 KiB record limit, and return failure status for bad records.
+- Provisioned accounts disabled until group and home-directory setup succeeds; checked API failures and attempted rollback on partial failures.
+- Resolved the built-in Users group by SID so default membership works on localized Windows installations.
+- Secured created home directories with protected ACLs for the account, Administrators, and SYSTEM; rejected reparse-point content in skeleton trees.
+- Updated help and documentation to describe Windows behavior and unsupported Unix account semantics.
+- Added an installer prerequisite check for bin\useradd.exe; normal build scripts install the executable into bin\.

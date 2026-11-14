@@ -1,0 +1,12 @@
+join - Change Log
+=================
+
+1.1.0
+-----
+* Replaced nested pairwise matching with a key index, retaining duplicate-key
+  combinations and input ordering.
+* Added strict positive field-number and file-number validation.
+* Report missing/unreadable inputs, repeated standard input, and output errors.
+* Escape JSON control characters and CSV quotes correctly.
+* Split options, reporting, and join execution into separately compiled modules.
+* Build scripts compile all modules and create/install the executable in bin.

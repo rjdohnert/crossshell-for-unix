@@ -1,0 +1,15 @@
+hostmap changelog
+
+Improvements
+- Split models, collection, formatting, option parsing, reporting, and app
+  control into independently compiled modules.
+- Correct the documentation and help to describe system inventory rather than
+  hosts-file mapping.
+- Implement JSON, CSV, table, and pipe output, honoring selected sections in
+  every format and escaping structured values.
+- Propagate registry, system API, network API, and output errors; avoid
+  presenting unavailable topology or memory data as valid zero values.
+- Correct physical core/package reporting and collect IPv4/IPv6 addresses,
+  gateways, and DNS servers.
+- Add regression tests, fix the PowerShell linker argument, and update build
+  scripts to compile the modules.

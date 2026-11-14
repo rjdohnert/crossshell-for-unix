@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [host] Compiling with clang++...
-clang++ -std=c++17 -O2 host.cpp -ldnsapi -lws2_32 -Wl,/subsystem:console -o host.exe
+clang++ -std=c++17 -O2 host.cpp host_app.cpp host_options.cpp host_reporter.cpp host_resolver.cpp -ldnsapi -lws2_32 -Wl,/subsystem:console -o host.exe
 if errorlevel 1 (
     echo [host] Build failed.
     popd

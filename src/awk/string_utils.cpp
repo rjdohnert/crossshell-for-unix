@@ -74,6 +74,55 @@ std::string StringUtils::JsonEscape(const std::string& value) {
     return out;
 }
 
+size_t StringUtils::Utf8Length(const std::string& str) {
+    size_t count = 0;
+    for (size_t i = 0; i < str.size();) {
+        unsigned char c = static_cast<unsigned char>(str[i]);
+        if (c < 0x80) i += 1;
+        else if ((c & 0xE0) == 0xC0) i += 2;
+        else if ((c & 0xF0) == 0xE0) i += 3;
+        else if ((c & 0xF8) == 0xF0) i += 4;
+        else i += 1;
+        count++;
+    }
+    return count;
+}
+
+std::string StringUtils::Utf8Substr(const std::string& str, size_t start_1based, size_t length) {
+    if (start_1based == 0) start_1based = 1;
+    size_t current_char = 1;
+    size_t byte_start = std::string::npos;
+    size_t byte_end = std::string::npos;
+    size_t chars_collected = 0;
+
+    for (size_t i = 0; i < str.size();) {
+        size_t next_i = i;
+        unsigned char c = static_cast<unsigned char>(str[i]);
+        if (c < 0x80) next_i += 1;
+        else if ((c & 0xE0) == 0xC0) next_i += 2;
+        else if ((c & 0xF0) == 0xE0) next_i += 3;
+        else if ((c & 0xF8) == 0xF0) next_i += 4;
+        else next_i += 1;
+
+        if (current_char == start_1based) {
+            byte_start = i;
+        }
+        if (current_char >= start_1based) {
+            chars_collected++;
+            if (chars_collected == length) {
+                byte_end = next_i;
+                break;
+            }
+        }
+        i = next_i;
+        current_char++;
+    }
+
+    if (byte_start == std::string::npos) return "";
+    if (byte_end == std::string::npos) return str.substr(byte_start);
+    return str.substr(byte_start, byte_end - byte_start);
+}
+
 #ifdef _WIN32
 std::string StringUtils::WideUtf8(const wchar_t* value) {
     if (!value) return {};

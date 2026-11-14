@@ -8,9 +8,20 @@ class Lexer {
     size_t start = 0;
     size_t current = 0;
     int line = 1;
+    int col = 1;
+    int startCol = 1;
 
     bool isAtEnd() const { return current >= source.length(); }
-    char advance() { return source[current++]; }
+    char advance() {
+        char ch = source[current++];
+        if (ch == '\n') {
+            line++;
+            col = 1;
+        } else {
+            col++;
+        }
+        return ch;
+    }
     
     char peek(size_t offset = 0) const { 
         if (current + offset >= source.length()) return '\0';
@@ -20,7 +31,7 @@ class Lexer {
     Token makeToken(SyntaxTokenType type, Value val = 0.0, std::string customLexeme = "") {
         std::string rawLex = source.substr(start, current - start);
         std::string lex = customLexeme.empty() ? rawLex : customLexeme;
-        return {type, lex, rawLex, val, line};
+        return {type, lex, rawLex, val, line, startCol};
     }
 
 public:
@@ -30,10 +41,11 @@ public:
         std::vector<Token> tokens;
         while (!isAtEnd()) {
             start = current;
+            startCol = col;
             char c = advance();
 
             if (c == ' ' || c == '\r' || c == '\t') continue;
-            if (c == '\n') { line++; tokens.push_back(makeToken(SyntaxTokenType::NEWLINE)); continue; }
+            if (c == '\n') { tokens.push_back(makeToken(SyntaxTokenType::NEWLINE)); continue; }
             if (c == ':') { tokens.push_back(makeToken(SyntaxTokenType::COLON)); continue; }
             if (c == ';') { tokens.push_back(makeToken(SyntaxTokenType::SEMICOLON)); continue; }
             if (c == '+') { tokens.push_back(makeToken(SyntaxTokenType::PLUS)); continue; }
@@ -43,6 +55,29 @@ public:
             if (c == '/') { tokens.push_back(makeToken(SyntaxTokenType::SLASH)); continue; }
             if (c == '\\') { tokens.push_back(makeToken(SyntaxTokenType::BACKSLASH)); continue; }
             if (c == '=') { tokens.push_back(makeToken(SyntaxTokenType::EQUAL)); continue; }
+            if (c == '?') { tokens.push_back(makeToken(SyntaxTokenType::PRINT)); continue; }
+
+            if (c == '&') {
+                if (peek() == 'H' || peek() == 'h') {
+                    advance();
+                    std::string hexStr;
+                    while (std::isxdigit(static_cast<unsigned char>(peek()))) hexStr += advance();
+                    if (!hexStr.empty()) {
+                        long long val = std::stoll(hexStr, nullptr, 16);
+                        tokens.push_back(makeToken(SyntaxTokenType::NUMBER, static_cast<double>(val)));
+                        continue;
+                    }
+                } else if (peek() == 'O' || peek() == 'o') {
+                    advance();
+                    std::string octStr;
+                    while (peek() >= '0' && peek() <= '7') octStr += advance();
+                    if (!octStr.empty()) {
+                        long long val = std::stoll(octStr, nullptr, 8);
+                        tokens.push_back(makeToken(SyntaxTokenType::NUMBER, static_cast<double>(val)));
+                        continue;
+                    }
+                }
+            }
             
             if (c == '<') {
                 if (peek() == '=') { advance(); tokens.push_back(makeToken(SyntaxTokenType::LESS_EQUAL)); }
@@ -62,6 +97,25 @@ public:
             if (c == '(') { tokens.push_back(makeToken(SyntaxTokenType::LEFT_PAREN)); continue; }
             if (c == ')') { tokens.push_back(makeToken(SyntaxTokenType::RIGHT_PAREN)); continue; }
             if (c == ',') { tokens.push_back(makeToken(SyntaxTokenType::COMMA)); continue; }
+            if (c == '#') {
+                if (!tokens.empty()) {
+                    if (tokens.back().type == SyntaxTokenType::PRINT) {
+                        tokens.back().type = SyntaxTokenType::PRINT_FILE;
+                        tokens.back().lexeme = "PRINT#";
+                        continue;
+                    } else if (tokens.back().type == SyntaxTokenType::WRITE) {
+                        tokens.back().type = SyntaxTokenType::WRITE_FILE;
+                        tokens.back().lexeme = "WRITE#";
+                        continue;
+                    } else if (tokens.back().type == SyntaxTokenType::INPUT) {
+                        tokens.back().type = SyntaxTokenType::INPUT_FILE;
+                        tokens.back().lexeme = "INPUT#";
+                        continue;
+                    }
+                }
+                tokens.push_back(makeToken(SyntaxTokenType::HASH));
+                continue;
+            }
             
             if (c == '\'') { // Single line comment
                 while (peek() != '\n' && !isAtEnd()) advance();
@@ -80,6 +134,20 @@ public:
             }
 
             if (c == '"') {
+                if (peek() == '"' && peek(1) == '"') {
+                    advance(); advance(); // consume next two quotes
+                    std::string str;
+                    while (!isAtEnd()) {
+                        if (peek() == '"' && peek(1) == '"' && peek(2) == '"') {
+                            advance(); advance(); advance();
+                            break;
+                        }
+                        if (peek() == '\n') line++;
+                        str += advance();
+                    }
+                    tokens.push_back(makeToken(SyntaxTokenType::STRING, str));
+                    continue;
+                }
                 std::string str;
                 while (peek() != '"' && !isAtEnd()) {
                     if (peek() == '\n') line++;
@@ -98,6 +166,8 @@ public:
 
                 if (upperText == "PRINT") tokens.push_back(makeToken(SyntaxTokenType::PRINT));
                 else if (upperText == "PRINT#") tokens.push_back(makeToken(SyntaxTokenType::PRINT_FILE));
+                else if (upperText == "WRITE") tokens.push_back(makeToken(SyntaxTokenType::WRITE));
+                else if (upperText == "WRITE#") tokens.push_back(makeToken(SyntaxTokenType::WRITE_FILE));
                 else if (upperText == "INPUT") tokens.push_back(makeToken(SyntaxTokenType::INPUT));
                 else if (upperText == "INPUT#") tokens.push_back(makeToken(SyntaxTokenType::INPUT_FILE));
                 else if (upperText == "LET") tokens.push_back(makeToken(SyntaxTokenType::LET));
@@ -134,9 +204,27 @@ public:
                 else if (upperText == "FIELD") tokens.push_back(makeToken(SyntaxTokenType::FIELD));
                 else if (upperText == "GET") tokens.push_back(makeToken(SyntaxTokenType::GET));
                 else if (upperText == "PUT") tokens.push_back(makeToken(SyntaxTokenType::PUT));
+                else if (upperText == "SWAP") tokens.push_back(makeToken(SyntaxTokenType::SWAP));
+                else if (upperText == "SLEEP") tokens.push_back(makeToken(SyntaxTokenType::SLEEP));
+                else if (upperText == "RANDOMIZE") tokens.push_back(makeToken(SyntaxTokenType::RANDOMIZE));
+                else if (upperText == "WHILE") tokens.push_back(makeToken(SyntaxTokenType::WHILE));
+                else if (upperText == "WEND") tokens.push_back(makeToken(SyntaxTokenType::WEND));
+                else if (upperText == "DO") tokens.push_back(makeToken(SyntaxTokenType::DO));
+                else if (upperText == "LOOP") tokens.push_back(makeToken(SyntaxTokenType::LOOP));
+                else if (upperText == "UNTIL") tokens.push_back(makeToken(SyntaxTokenType::UNTIL));
+                else if (upperText == "EXIT") tokens.push_back(makeToken(SyntaxTokenType::EXIT));
+                else if (upperText == "STOP") tokens.push_back(makeToken(SyntaxTokenType::STOP));
+                else if (upperText == "CONT") tokens.push_back(makeToken(SyntaxTokenType::CONT));
+                else if (upperText == "TRON") tokens.push_back(makeToken(SyntaxTokenType::TRON));
+                else if (upperText == "TROFF") tokens.push_back(makeToken(SyntaxTokenType::TROFF));
+                else if (upperText == "SUB") tokens.push_back(makeToken(SyntaxTokenType::SUB));
+                else if (upperText == "FUNCTION") tokens.push_back(makeToken(SyntaxTokenType::FUNCTION));
+                else if (upperText == "CALL") tokens.push_back(makeToken(SyntaxTokenType::CALL));
+                else if (upperText == "DICT_SET") tokens.push_back(makeToken(SyntaxTokenType::DICT_SET));
                 else if (upperText == "MOD") tokens.push_back(makeToken(SyntaxTokenType::MOD));
                 else if (upperText == "AND") tokens.push_back(makeToken(SyntaxTokenType::AND));
                 else if (upperText == "OR") tokens.push_back(makeToken(SyntaxTokenType::OR));
+                else if (upperText == "XOR") tokens.push_back(makeToken(SyntaxTokenType::XOR));
                 else if (upperText == "NOT") tokens.push_back(makeToken(SyntaxTokenType::NOT));
                 else if (upperText == "HELP") tokens.push_back(makeToken(SyntaxTokenType::HELP));
                 else if (upperText == "VERSION") tokens.push_back(makeToken(SyntaxTokenType::VERSION));
@@ -159,7 +247,6 @@ public:
         return tokens;
     }
 };
-
 
 std::vector<Token> tokenizeSource(std::string source) {
     return Lexer(std::move(source)).tokenize();

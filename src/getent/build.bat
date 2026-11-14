@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [getent] Compiling with clang++...
-clang++ -std=c++17 -O2 getent.cpp -lnetapi32 -lws2_32 -liphlpapi -ladvapi32 -Wl,/subsystem:console -o getent.exe
+clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX getent.cpp util.cpp accounts.cpp netdb.cpp registry.cpp cli.cpp app.cpp -lnetapi32 -lws2_32 -liphlpapi -ladvapi32 -lshell32 -Wl,/subsystem:console -o getent.exe
 if errorlevel 1 (
     echo [getent] Build failed.
     popd
@@ -23,10 +23,14 @@ if errorlevel 1 (
 echo [getent] Build successful: getent.exe
 
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y getent.exe "..\..\bin\getent.exe" >nul
-    echo [getent] Installed to ..\..\bin\getent.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+copy /y getent.exe "..\..\bin\getent.exe" >nul
+if errorlevel 1 (
+    echo [getent] Installation to bin failed.
+    popd
+    exit /b 1
 )
+echo [getent] Installed to ..\..\bin\getent.exe
 
 :skip_install
 popd

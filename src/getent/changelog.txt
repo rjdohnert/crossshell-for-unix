@@ -1,0 +1,17 @@
+getent changes
+
+3.0.0
+- Replaced the six include fragments with named options, database, utility,
+  account, network database, registry, CLI, and application modules.
+- Removed fabricated UID/GID fallbacks; local user and group IDs now come from
+  resolved Windows SIDs, and passwd primary GID comes from the Windows account.
+- Escaped delimiter/control data in passwd and group records and removed
+  fabricated home-directory and shell values.
+- Added paginated group-member retrieval with explicit error reporting.
+- Fixed protocol alias matching and networks key filtering; adapter entries now
+  report computed subnet addresses and prefix lengths instead of host addresses.
+- Added checked Unicode command-line conversion, strict UTF-8 conversion,
+  ordered stdin key processing, bounded stdin lines, and explicit error statuses.
+- Updated build/install scripts to compile all modules and install getent.exe
+  into bin; added the getent.exe prerequisite to the MSI build.
+- Updated database and output-format documentation.

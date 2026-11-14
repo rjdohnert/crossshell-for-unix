@@ -1,0 +1,14 @@
+userdel changes
+===============
+
+- Replaced narrow command-line handling with Unicode argument parsing and strict option validation.
+- Constrained account lookup to the local computer and rejected invalid local account names.
+- Blocked deletion of the account running the command.
+- Removed username-derived recursive paths; profile cleanup now uses the resolved SID and Windows profile API.
+- Validated configured home paths, rejected system roots and reparse points, and surfaced cleanup errors after account deletion.
+- Made --force log off matching local sessions, terminate accessible owned processes, wait for termination, and abort on failures.
+- Reworked batch input to require bounded UTF-8 usernames, reject colon records and empty comma entries, and report nonzero status on invalid or failed entries.
+- Rejected unsupported --root and --selinux-user options instead of silently ignoring them.
+- Updated documentation, linked Shell32/WTS/Ole32 APIs in build scripts, and added an installer prerequisite for bin\userdel.exe.
+- Replaced path-based recursive home deletion with pinned directory handles and no-follow entry opens to prevent reparse-point traversal during cleanup.
+- Changed --force process discovery to use WTS owner SIDs, verify process tokens, and abort when a matching process cannot be inspected or terminated.

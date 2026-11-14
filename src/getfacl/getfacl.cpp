@@ -33,39 +33,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 
-#include <windows.h>
-#include <aclapi.h>
-#include <sddl.h>
-#include <io.h>
+#include "app.hpp"
 
-#include <iostream>
-#include <iomanip>
-#include <fstream>
-#include <sstream>
-#include <string>
-#include <string_view>
-#include <vector>
-#include <memory>
-#include <filesystem>
-#include <algorithm>
-#include <cstdlib>
-
-#pragma comment(lib, "advapi32.lib")
-
-namespace fs = std::filesystem;
-
-namespace GetfaclUtility {
-
-#include "getfacl_module_01_options.inc"
-#include "getfacl_module_02_helpers.inc"
-#include "getfacl_module_03_models.inc"
-#include "getfacl_module_04_inspector.inc"
-#include "getfacl_module_05_formatter.inc"
-#include "getfacl_module_06_parser.inc"
-#include "getfacl_module_07_app.inc"
-
-} // namespace GetfaclUtility
-
-int main(int argc, char* argv[]) {
-    return GetfaclUtility::GetfaclApp::run(argc, argv);
+int wmain(int argc, wchar_t* argv[]) {
+    return Getfacl::App::Run(argc, argv);
 }

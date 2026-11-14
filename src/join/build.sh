@@ -17,18 +17,17 @@ fi
 
 echo "[join] Compiling with clang++..."
 if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 join.cpp -Wl,/subsystem:console -o join.exe
+    clang++ -std=c++17 -O2 join.cpp join_options.cpp join_reporter.cpp join_engine.cpp -Wl,/subsystem:console -o join.exe
     TARGET="join.exe"
 else
-    clang++ -std=c++17 -O2 join.cpp -o join
+    clang++ -std=c++17 -O2 join.cpp join_options.cpp join_reporter.cpp join_engine.cpp -o join
     TARGET="join"
 fi
 
 echo "[join] Build successful: $TARGET"
 
 if [ "$1" != "noinstall" ]; then
-    if [ -d "../../bin" ]; then
-        cp -f "$TARGET" "../../bin/"
-        echo "[join] Installed to ../../bin/$TARGET"
-    fi
+    mkdir -p "../../bin"
+    cp -f "$TARGET" "../../bin/"
+    echo "[join] Installed to ../../bin/$TARGET"
 fi

@@ -1,0 +1,5 @@
+3.0.0
+- Split option parsing, conversion, reporting, and application code into compiled modules.
+- Added strict UTF-8 and explicit UTF-16/UTF-32 endian conversion with BOM handling.
+- Added checked option/output errors, binary standard streams, and base64 structured output.
+- Updated build scripts to install iconv.exe into bin.

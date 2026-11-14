@@ -8,6 +8,25 @@ debugging (Windows KDNET, FreeBSD, Linux/WSL2, Hyper-V VM, Azure VM) and crash
 dump analysis (Windows MEMORY.DMP and Minidumps) on Windows.
 
 --------------------------------------------------------------------------------
+v4.8.0 -- RSP reliability, BSD vmcore metadata, and command status
+--------------------------------------------------------------------------------
+
+* Added checksum-validated RSP packet ACK/NACK handling, fragmented packet
+  reassembly, and QStartNoAckMode negotiation.
+* Added a three-second TCP connect deadline after DNS resolution and made
+  remote target attachment fail when stop-state/register initialization fails;
+  failed target switches now clear the previous target state.
+* Paginated qXfer library-object reads in 1 KiB chunks, bounded to 4 MiB, and
+  advanced offsets by the actual response length.
+* Added bounds-checked ELF64 ET_CORE metadata parsing for x86_64 and AArch64
+  BSD vmcores. Register, module, and memory inspection remains unsupported.
+* Propagated command failures through semicolon-separated --exec scripts and
+  return a nonzero process status for unknown, invalid, or failed commands.
+* Added tests for fragmented/ACK-mode RSP exchanges, no-ack negotiation,
+  qXfer pagination, BSD ELF core validation, and --exec status reporting.
+* Added kgdb_dump.cpp to all builds and continue installing kgdb.exe in bin.
+
+--------------------------------------------------------------------------------
 v4.6.0 -- 2026-11-01
 --------------------------------------------------------------------------------
 
@@ -87,6 +106,26 @@ BUILD & PACKAGING
 * Fixed PowerShell quotation in build.ps1 ("-Wl,/subsystem:console").
 * Linked advapi32.lib for token privilege management.
 * Updated CLI version string to v4.6.0 and refreshed docs/kgdb.md.
+
+--------------------------------------------------------------------------------
+v4.7.0 -- Modularization and input validation
+--------------------------------------------------------------------------------
+
+* Split types, transports, engine, and application entry points into separately
+  compiled source modules; the engine now uses a private implementation object.
+* Validate complete GDB RSP framing and checksums before accepting register and
+  memory replies; malformed register values no longer produce valid-looking
+  zero-filled contexts.
+* Handle partial TCP and named-pipe writes and accumulate fragmented RSP
+  responses with a bounded packet size.
+* Reject ambiguous host/port values, conflicting target selection, and invalid
+  interactive memory addresses instead of silently choosing a target or using
+  a fabricated address.
+* Clarify that local capture records this process's registers, not the live
+  kernel register state. Update documentation and normal installation builds.
+* Reject invalid minidump stream ranges and unsupported full-dump headers;
+  report minidump exception records separately from BugCheck data. Full-dump
+  header parsing no longer fabricates a module base from a fault parameter.
 
 ================================================================================
 Notes

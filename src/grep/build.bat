@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [grep] Compiling with clang++...
-clang++ -std=c++17 -O2 grep.cpp -lwbemuuid -lole32 -loleaut32 -ladvapi32 -Wl,/subsystem:console -o grep.exe
+clang++ -std=c++17 -O2 grep.cpp grep_utils.cpp grep_json.cpp grep_options.cpp grep_evaluator.cpp grep_search.cpp grep_pipeline.cpp grep_app.cpp -lwbemuuid -lole32 -loleaut32 -ladvapi32 -Wl,/subsystem:console -o grep.exe
 if errorlevel 1 (
     echo [grep] Build failed.
     popd

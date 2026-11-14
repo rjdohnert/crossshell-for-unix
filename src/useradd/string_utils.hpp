@@ -4,9 +4,15 @@
 
 class StringUtils {
 public:
-    static std::wstring ToWide(const std::string& str);
-
-    static std::string ToUtf8(const std::wstring& wstr);
-
-    static std::vector<std::string> Split(const std::string& s, char delimiter);
+    static bool ToWideUtf8(std::string_view input, std::wstring& output,
+                           std::wstring& error);
+    static std::wstring Trim(std::wstring_view text);
+    static bool ParseGroupList(std::wstring_view text,
+                               std::vector<std::wstring>& groups,
+                               std::wstring& error);
+    static bool ParseExpirationDate(std::wstring_view text, DWORD& expiration,
+                                    std::wstring& error);
+    static std::wstring SafeText(std::wstring_view text);
+    static void SecureClear(std::string& value) noexcept;
+    static void SecureClear(std::wstring& value) noexcept;
 };

@@ -4,11 +4,14 @@
 
 class StringUtils {
 public:
-    static std::wstring ToWide(const std::string& str);
+    static bool ToWide(std::string_view text, std::wstring& result,
+                       std::string& error);
 
-    static std::string ToUtf8(const std::wstring& wstr);
+    static bool ToUtf8(std::wstring_view text, std::string& result,
+                       std::string& error);
 
-    static std::string Trim(std::string str);
+    static std::string Trim(std::string_view text);
 
-    static std::vector<std::string> Split(const std::string& s, char delimiter);
+    static std::vector<std::string> Split(std::string_view text,
+                                          char delimiter);
 };

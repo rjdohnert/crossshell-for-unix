@@ -1,0 +1,15 @@
+less - Change Log
+=================
+
+1.1.0
+-----
+* Split option parsing, terminal input, paging, and application I/O into
+  separately compiled modules.
+* Implement backward search and forward/backward repeat-search keys.
+* Stream redirected input/output instead of buffering it, and support line
+  numbers in redirected output.
+* Report file read/open errors and return a failing exit status.
+* Render control characters visibly to prevent input text from controlling the
+  terminal; quiet mode suppresses the failed-search alert.
+* Corrected help and documentation to describe the actual buffering behavior.
+* Build scripts compile all modules and create/install the executable in bin.

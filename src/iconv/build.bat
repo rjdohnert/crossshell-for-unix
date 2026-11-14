@@ -13,7 +13,7 @@ if errorlevel 1 (
 )
 
 echo [iconv] Compiling with clang++...
-clang++ -std=c++17 -O2 iconv.cpp -Wl,/subsystem:console -o iconv.exe
+clang++ -std=c++17 -O2 iconv.cpp iconv_app.cpp iconv_codec.cpp iconv_options.cpp iconv_reporter.cpp -Wl,/subsystem:console -o iconv.exe
 if errorlevel 1 (
     echo [iconv] Build failed.
     popd
@@ -23,10 +23,14 @@ if errorlevel 1 (
 echo [iconv] Build successful: iconv.exe
 
 if /I "%~1"=="noinstall" goto :skip_install
-if exist "..\..\bin" (
-    copy /y iconv.exe "..\..\bin\iconv.exe" >nul
-    echo [iconv] Installed to ..\..\bin\iconv.exe
+if not exist "..\..\bin" mkdir "..\..\bin"
+copy /y iconv.exe "..\..\bin\iconv.exe" >nul
+if errorlevel 1 (
+    echo [iconv] Failed to install executable to ..\..\bin\iconv.exe
+    popd
+    exit /b 1
 )
+echo [iconv] Installed to ..\..\bin\iconv.exe
 
 :skip_install
 popd

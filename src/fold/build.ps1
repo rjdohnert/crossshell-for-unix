@@ -14,12 +14,26 @@ try {
     }
 
     if (-not (Get-Command clang++ -ErrorAction SilentlyContinue)) {
-        Write-Error "[fold] Error: clang++ not found in PATH."
+        Write-Error "[fold] Error: the Windows clang++ compiler was not found in PATH."
         exit 1
     }
 
     Write-Host "[fold] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 fold.cpp -Wl,/subsystem:console -o fold.exe
+    $compilerArguments = @(
+        "-std=c++17",
+        "-O2",
+        "-DWIN32_LEAN_AND_MEAN",
+        "-DNOMINMAX",
+        "fold.cpp",
+        "cli.cpp",
+        "fold_engine.cpp",
+        "fold_format.cpp",
+        "app.cpp",
+        "-Wl,/subsystem:console",
+        "-o",
+        "fold.exe"
+    )
+    & clang++ @compilerArguments
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[fold] Build failed."
         exit $LASTEXITCODE
@@ -28,10 +42,10 @@ try {
     Write-Host "[fold] Build successful: fold.exe"
 
     if ($Action -ne "noinstall") {
-        if (Test-Path "..\..\bin") {
-            Copy-Item -Force fold.exe "..\..\bin\fold.exe"
-            Write-Host "[fold] Installed to ..\..\bin\fold.exe"
-        }
+        $binDirectory = Join-Path $scriptDir "..\..\bin"
+        $null = New-Item -ItemType Directory -Path $binDirectory -Force
+        Copy-Item -Force fold.exe (Join-Path $binDirectory "fold.exe")
+        Write-Host "[fold] Installed to $binDirectory\fold.exe"
     }
 }
 finally {

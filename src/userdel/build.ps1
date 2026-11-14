@@ -21,9 +21,9 @@ try {
         else { throw 'No suitable C++ compiler found (clang++, cl, or g++ required).' }
     }
     switch ($Compiler) {
-        'clang' { & clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "$ToolName.exe" @SourceFiles -lnetapi32 -ladvapi32 -luserenv }
-        'cl' { & cl.exe /nologo /std:c++17 /O2 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:$ToolName.exe" @SourceFiles netapi32.lib advapi32.lib userenv.lib }
-        'gcc' { & g++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX   -o "$ToolName.exe" @SourceFiles -lnetapi32 -ladvapi32 -luserenv }
+        'clang' { & clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "$ToolName.exe" @SourceFiles -lnetapi32 -ladvapi32 -luserenv -lshell32 -lwtsapi32 -lole32 }
+        'cl' { & cl.exe /nologo /std:c++17 /O2 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:$ToolName.exe" @SourceFiles netapi32.lib advapi32.lib userenv.lib shell32.lib wtsapi32.lib ole32.lib }
+        'gcc' { & g++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX   -o "$ToolName.exe" @SourceFiles -lnetapi32 -ladvapi32 -luserenv -lshell32 -lwtsapi32 -lole32 }
     }
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $ToolName (exit $LASTEXITCODE)." }
     if (-not $NoInstall) {

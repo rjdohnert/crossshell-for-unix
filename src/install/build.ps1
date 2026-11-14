@@ -19,7 +19,7 @@ try {
     }
 
     Write-Host "[install] Compiling with clang++..."
-    & clang++ -std=c++17 -O2 install.cpp -Wl,/subsystem:console -o install.exe
+    & clang++ -std=c++17 -O2 install.cpp install_engine.cpp install_matcher.cpp install_manual.cpp install_options.cpp install_reporter.cpp "-Wl,/subsystem:console" -o install.exe
     if ($LASTEXITCODE -ne 0) {
         Write-Error "[install] Build failed."
         exit $LASTEXITCODE
@@ -28,10 +28,9 @@ try {
     Write-Host "[install] Build successful: install.exe"
 
     if ($Action -ne "noinstall") {
-        if (Test-Path "..\..\bin") {
-            Copy-Item -Force install.exe "..\..\bin\install.exe"
-            Write-Host "[install] Installed to ..\..\bin\install.exe"
-        }
+        New-Item -ItemType Directory -Force "..\..\bin" | Out-Null
+        Copy-Item -Force install.exe "..\..\bin\install.exe"
+        Write-Host "[install] Installed to ..\..\bin\install.exe"
     }
 }
 finally {

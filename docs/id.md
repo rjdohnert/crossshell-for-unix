@@ -1,14 +1,32 @@
 # id
 
-## What it does
-Displays the effective user and group IDs and associated group memberships.
+Displays the current Windows process token's user SID, primary-group SID, and
+group SIDs, or queries a named local/domain account.
+
+## Usage
+
+```text
+id [OPTIONS] [USER]
+```
+
+Windows identities are SIDs rather than Unix numeric IDs. For the current
+process, the primary group and enabled token group list come from the access
+token. For a named account, group membership and the primary-group RID are
+queried from Windows account-management APIs. Lookup/API failures are reported
+instead of being presented as an unknown or empty identity.
 
 ## Options
-- `-u`: print only the user ID
-- `-g`: print only the group ID
-- `-n`: print names instead of numeric IDs
-- `-h`, `--help`: show help text
-- `-V`, `--version`: show version information
 
-## UNIX origin
-A standard Unix account-information utility from early BSD and System V releases.
+- `-u`, `--user`: print only the user SID.
+- `-g`, `--group`: print only the primary-group SID.
+- `-G`, `--groups`: print group SIDs.
+- `-n`, `--name`: print account/group names with `-u`, `-g`, or `-G`.
+- `-r`, `--real`: compatibility flag. Windows does not expose a distinct real
+  ID in the process token, so the same identity is reported.
+- `--json`, `--csv`, `--table`: format the output.
+- `--pipe COMMAND`: send UTF-8 output to a command and return its status.
+- `--`: stop option parsing.
+
+## Build
+
+Run `src\id\build.ps1`; the normal build installs `id.exe` to `bin\`.
