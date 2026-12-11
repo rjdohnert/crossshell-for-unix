@@ -15,8 +15,8 @@ std::wstring QuoteForCommandLine(const std::wstring& value) {
 
 std::wstring BuildShellCommand(const std::wstring& customCommand, bool loginShell) {
     if (!customCommand.empty()) {
-        std::wstring shell = loginShell ? L"ksh.exe -l -c " : L"ksh.exe -c ";
+        std::wstring shell = loginShell ? L"xsh.exe --posix -l -c " : L"xsh.exe --posix -c ";
         return shell + QuoteForCommandLine(customCommand);
     }
-    return loginShell ? L"ksh.exe -l" : L"ksh.exe";
+    return loginShell ? L"xsh.exe --posix -l" : L"xsh.exe --posix";
 }

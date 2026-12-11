@@ -46,10 +46,9 @@ void OptionParser::DisplayHelp() {
         <input-stream> | awk [QUALIFIERS...] 'PROGRAM'
 
     DESCRIPTION
-        awk parses, filters, transforms, and projects structured data streams.
-        It extends classic POSIX AWK semantics to natively understand both
-        delimited tabular text ($1, $2, ...) and structured objects/JSON Lines
-        (.key, .nested.field, .items[0]).
+        awk processes records with a documented AWK-compatible subset. It
+        supports text/CSV fields and structured JSON Lines, but is not a
+        complete POSIX awk or gawk replacement.
 
     OPTIONS
         -F, --field-separator SEP
@@ -69,7 +68,7 @@ void OptionParser::DisplayHelp() {
             Force pure Text mode. Disables JSON auto-detection.
 
         -0, --null-delimited
-            Input and output records are terminated by ASCII NUL (\0).
+            Input records are terminated by ASCII NUL (\0).
 
         --registry KEY
             Read registry values as JSON Lines (for example HKLM\SOFTWARE\...).
@@ -77,14 +76,14 @@ void OptionParser::DisplayHelp() {
         --wmi QUERY[|NAMESPACE]
             Read WMI objects as JSON Lines (default namespace ROOT\CIMV2).
 
-        -i, --ignore-case
+        --ignore-case
             Perform case-insensitive regular expression comparisons (~, !~).
 
         -c, --condition EXPR
             Filter predicate evaluated per record. If true, prints or executes.
 
         -p, --print TEMPLATE
-            Output template interpolated per matching record.
+            Additional action executed for matching records.
 
         -B, --begin TEXT
             Text/Action executed before any input records are processed.
@@ -102,10 +101,12 @@ void OptionParser::DisplayHelp() {
             Add program source text. May be specified more than once.
 
         --posix, -P
-            Select POSIX compatibility mode.
+            Select conservative compatibility mode; CrossShell extensions
+            are rejected. This is not full POSIX/gawk emulation.
 
-        --traditional, -t
-            Select traditional awk compatibility mode.
+        --traditional
+            Select conservative traditional mode; CrossShell extensions are
+            rejected. This is not full traditional awk emulation.
 
         --lint, -L
             Enable compatibility diagnostics.
@@ -135,7 +136,7 @@ void OptionParser::DisplayHelp() {
             Use locale numeric conventions.
 
         --bignum, -M
-            Enable arbitrary-precision numeric compatibility.
+            Preserve arbitrary-length integers for integer arithmetic.
 
         --copyright, -C
             Display copyright information and exit.
@@ -168,6 +169,11 @@ void OptionParser::DisplayHelp() {
         NR, FNR, NF, FILENAME, FS, OFS
             Standard record counters, field count, filename, and separators.
 
+    LANGUAGE EXTENSIONS AND COMPATIBILITY
+        User-defined functions, pattern ranges, getline from input/files/commands,
+        and print/printf file or command redirection are supported. Regex support
+        includes AWK POSIX character classes and word-boundary escapes.
+
     EXAMPLES
         awk -F: '$3 >= 1000 { print $1 }' /etc/passwd
             Print usernames with UID >= 1000.
@@ -194,6 +200,12 @@ void OptionParser::DisplayCopyright() {
 bool OptionParser::Parse(int argc, char* argv[], AwkOptions& opts, bool& exitEarly) const {
     exitEarly = false;
     std::string positional_script = "";
+    bool have_explicit_program = false;
+
+    auto missing_operand = [](const std::string& option) {
+        std::cerr << "awk: option '" << option << "' requires an operand\n";
+        return false;
+    };
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -220,10 +232,15 @@ bool OptionParser::Parse(int argc, char* argv[], AwkOptions& opts, bool& exitEar
             DisplayCopyright();
             exitEarly = true;
             return true;
-        } else if ((arg == "-e" || arg == "--source") && i + 1 < argc) {
+        } else if (arg == "-e" || arg == "--source") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.source_scripts.push_back(argv[++i]);
+            have_explicit_program = true;
         } else if (arg.rfind("--source=", 0) == 0) {
-            opts.source_scripts.push_back(arg.substr(9));
+            std::string source = arg.substr(9);
+            if (source.empty()) return missing_operand("--source");
+            opts.source_scripts.push_back(source);
+            have_explicit_program = true;
         } else if (arg == "--posix" || arg == "-P") {
             opts.posix_mode = true;
         } else if (arg == "--traditional") {
@@ -238,33 +255,65 @@ bool OptionParser::Parse(int argc, char* argv[], AwkOptions& opts, bool& exitEar
             opts.use_lc_numeric = true;
         } else if (arg == "--bignum" || arg == "-M") {
             opts.bignum_mode = true;
-        } else if (arg == "--include" && i + 1 < argc) {
+        } else if (arg == "--include" || arg == "-i") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.script_files.push_back(argv[++i]);
+            have_explicit_program = true;
         } else if (arg.rfind("--include=", 0) == 0) {
-            opts.script_files.push_back(arg.substr(10));
-        } else if (arg == "--load" && i + 1 < argc) {
+            std::string path = arg.substr(10);
+            if (path.empty()) return missing_operand("--include");
+            opts.script_files.push_back(path);
+            have_explicit_program = true;
+        } else if (arg == "--load" || arg == "-l") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.script_files.push_back(argv[++i]);
+            have_explicit_program = true;
         } else if (arg.rfind("--load=", 0) == 0) {
-            opts.script_files.push_back(arg.substr(7));
-        } else if (arg == "--dump-variables" || arg.rfind("--dump-variables=", 0) == 0) {
+            std::string path = arg.substr(7);
+            if (path.empty()) return missing_operand("--load");
+            opts.script_files.push_back(path);
+            have_explicit_program = true;
+        } else if (arg == "--dump-variables") {
             opts.dump_variables = true;
-        } else if (arg == "--pretty-print" || arg.rfind("--pretty-print=", 0) == 0) {
+        } else if (arg.rfind("--dump-variables=", 0) == 0) {
+            opts.dump_variables = true;
+            opts.dump_variables_file = arg.substr(17);
+            if (opts.dump_variables_file.empty()) opts.dump_variables_file = "-";
+        } else if (arg == "--pretty-print") {
             opts.pretty_print = true;
-        } else if (arg == "--profile" || arg.rfind("--profile=", 0) == 0) {
+            opts.pretty_print_file = "-";
+        } else if (arg.rfind("--pretty-print=", 0) == 0) {
+            opts.pretty_print = true;
+            opts.pretty_print_file = arg.substr(15);
+            if (opts.pretty_print_file.empty()) opts.pretty_print_file = "-";
+        } else if (arg == "--profile") {
             opts.profile = true;
-        } else if ((arg == "-F" || arg == "--field-separator") && i + 1 < argc) {
+        } else if (arg.rfind("--profile=", 0) == 0) {
+            opts.profile = true;
+            opts.profile_file = arg.substr(10);
+            if (opts.profile_file.empty()) opts.profile_file = "-";
+        } else if (arg == "-F" || arg == "--field-separator") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.fs = argv[++i];
         } else if (arg.rfind("-F", 0) == 0 && arg.size() > 2) {
             opts.fs = arg.substr(2);
-        } else if ((arg == "-O" || arg == "--output-separator") && i + 1 < argc) {
+        } else if (arg.rfind("--field-separator=", 0) == 0) {
+            if (arg.size() == 18) return missing_operand("--field-separator");
+            opts.fs = arg.substr(18);
+        } else if (arg == "-O" || arg == "--output-separator") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.ofs = argv[++i];
-        } else if ((arg == "-c" || arg == "--condition") && i + 1 < argc) {
+        } else if (arg == "-c" || arg == "--condition") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.condition = argv[++i];
-        } else if ((arg == "-p" || arg == "--print") && i + 1 < argc) {
+        } else if (arg == "-p" || arg == "--print") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.print_fmt = argv[++i];
-        } else if ((arg == "-B" || arg == "--begin") && i + 1 < argc) {
+        } else if (arg == "-B" || arg == "--begin") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.begin_action = argv[++i];
-        } else if ((arg == "-E" || arg == "--end") && i + 1 < argc) {
+        } else if (arg == "-E" || arg == "--end") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.end_action = argv[++i];
         } else if (arg == "-H" || arg == "--headers" || arg == "--header") {
             opts.has_header = true;
@@ -286,22 +335,31 @@ bool OptionParser::Parse(int argc, char* argv[], AwkOptions& opts, bool& exitEar
             opts.json_only = true;
         } else if (arg == "-t" || arg == "--text-only") {
             opts.text_only = true;
-        } else if (arg == "-i" || arg == "--ignore-case") {
+        } else if (arg == "--ignore-case") {
             opts.ignore_case = true;
         } else if (arg == "-0" || arg == "--null-delimited") {
             opts.record_delim = '\0';
-        } else if ((arg == "-v" || arg == "--assign") && i + 1 < argc) {
+        } else if (arg == "-v" || arg == "--assign") {
+            if (i + 1 >= argc) return missing_operand(arg);
             std::string assign = argv[++i];
             size_t eq = assign.find('=');
-            if (eq != std::string::npos) {
+            if (eq != std::string::npos && eq > 0) {
                 opts.user_vars[assign.substr(0, eq)] = Value(assign.substr(eq + 1));
+            } else {
+                std::cerr << "awk: invalid variable assignment '" << assign << "'\n";
+                return false;
             }
-        } else if ((arg == "-f" || arg == "--file") && i + 1 < argc) {
+        } else if (arg == "-f" || arg == "--file") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.script_files.push_back(argv[++i]);
-        } else if ((arg == "--registry" || arg == "--wmi") && i + 1 < argc) {
+            have_explicit_program = true;
+        } else if (arg == "--registry" || arg == "--wmi") {
+            if (i + 1 >= argc) return missing_operand(arg);
             opts.object_sources.push_back((arg == "--registry" ? "registry:" : "wmi:") + std::string(argv[++i]));
         } else if (!arg.empty() && arg[0] != '-') {
-            if (opts.condition.empty() && opts.print_fmt.empty() && opts.script_files.empty() && positional_script.empty()) {
+            const bool has_action_program = !opts.condition.empty() || !opts.print_fmt.empty() ||
+                !opts.begin_action.empty() || !opts.end_action.empty();
+            if (!have_explicit_program && !has_action_program && positional_script.empty()) {
                 positional_script = arg;
                 int brace_count = 0;
                 for (char c : positional_script) {
@@ -323,11 +381,20 @@ bool OptionParser::Parse(int argc, char* argv[], AwkOptions& opts, bool& exitEar
             } else {
                 opts.files.push_back(arg);
             }
+        } else {
+            std::cerr << "awk: unknown option '" << arg << "'\n";
+            return false;
         }
     }
 
     if (!positional_script.empty()) {
-        m_scriptLoader.ParseInlineScript(positional_script, opts);
+        opts.source_scripts.push_back(positional_script);
+        have_explicit_program = true;
+    }
+    if (!have_explicit_program && opts.condition.empty() && opts.print_fmt.empty() &&
+        opts.begin_action.empty() && opts.end_action.empty()) {
+        std::cerr << "awk: no program supplied\n";
+        return false;
     }
 
     return true;

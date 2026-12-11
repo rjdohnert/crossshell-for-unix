@@ -63,12 +63,14 @@
 #include <iomanip>
 #include <filesystem>
 #include <algorithm>
+#include <cctype>
 #include <future>
 #include <thread>
 #include <chrono>
 #include <atomic>
 #include <functional>
 #include <cstring>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -140,7 +142,6 @@ struct InputEvent;
 ThemePalette MakePalette(ThemeName theme);
 void ApplyTheme(ThemeName theme);
 void ApplyGlyphs(GlyphStyle style);
-int main();
 
 struct ProcessResult {
     int exitCode = -1;
@@ -366,7 +367,9 @@ public:
         }
         if (requireExistingFile) {
             const fs::path p = fs::path(value);
-            return fs::exists(p) && fs::is_regular_file(p);
+            std::error_code error;
+            const fs::file_status status = fs::status(p, error);
+            return !error && fs::is_regular_file(status);
         }
         return true;
     }
@@ -713,109 +716,214 @@ public:
 
 class WSL {
 public:
-    static std::vector<WslProcess> ListProcesses(const std::wstring& distroName) {
+    static std::vector<WslProcess> ParseProcesses(const std::string& output) {
         std::vector<WslProcess> processes;
-        ProcessResult result = Sys::Exec({ L"-d", distroName, L"--", L"ps", L"-eo", L"pid=,comm=,args=" }, 5000);
-        if (!result.success()) return processes;
-
-        std::istringstream lines(result.stdOut);
+        std::istringstream lines(output);
         std::string line;
         while (std::getline(lines, line)) {
-            std::istringstream fields(line);
+            const size_t first = line.find_first_not_of(" \t\r");
+            if (first == std::string::npos) continue;
+            std::istringstream fields(line.substr(first));
             WslProcess process;
             if (!(fields >> process.pid >> process.name)) continue;
+            if (process.name == "PID" || process.name == "COMM") continue;
             std::getline(fields, process.command);
-            const size_t first = process.command.find_first_not_of(" \t");
-            if (first != std::string::npos) process.command.erase(0, first);
+            const size_t commandFirst = process.command.find_first_not_of(" \t");
+            if (commandFirst != std::string::npos) {
+                process.command.erase(0, commandFirst);
+            } else {
+                process.command.clear();
+            }
+            const size_t commandLast = process.command.find_last_not_of(" \t\r");
+            if (commandLast == std::string::npos) {
+                process.command.clear();
+            } else {
+                process.command.erase(commandLast + 1);
+            }
             if (process.command.empty()) process.command = process.name;
-            processes.push_back(process);
+            processes.push_back(std::move(process));
         }
         return processes;
+    }
+
+    static std::vector<WslProcess> ListProcesses(
+        const std::wstring& distroName,
+        ProcessResult* resultOut = nullptr
+    ) {
+        std::vector<WslProcess> processes;
+        ProcessResult result = Sys::Exec({ L"-d", distroName, L"--", L"ps", L"-eo", L"pid=,comm=,args=" }, 5000);
+        if (resultOut) *resultOut = result;
+        if (!result.success()) return processes;
+        return ParseProcesses(result.stdOut);
     }
 
     static ProcessResult StopProcess(const std::wstring& distroName, unsigned long pid) {
         return Sys::Exec({ L"-d", distroName, L"--", L"kill", L"-TERM", std::to_wstring(pid) }, 5000);
     }
 
-    static std::vector<DistroInfo> ListDistros() {
+    static std::vector<DistroInfo> ParseDistros(const std::string& output) {
         std::vector<DistroInfo> list;
-        ProcessResult r = Sys::Exec({ L"-l", L"-v" }, 5000);
-        if (!r.success()) return list;
-
-        std::istringstream iss(r.stdOut);
+        std::istringstream iss(output);
         std::string line;
-        bool headerPassed = false;
 
         while (std::getline(iss, line)) {
-            if (line.empty() || line.find_first_not_of(" \t\r\n") == std::string::npos) continue;
-            if (!headerPassed) {
-                if (line.find("NAME") != std::string::npos && line.find("STATE") != std::string::npos) {
-                    headerPassed = true;
+            const size_t first = line.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) continue;
+            line.erase(0, first);
+            const size_t last = line.find_last_not_of(" \t\r\n");
+            if (last == std::string::npos) continue;
+            line.erase(last + 1);
+
+            std::vector<std::string> toks;
+            size_t columnStart = 0;
+            while (columnStart < line.size()) {
+                size_t separator = columnStart;
+                bool foundSeparator = false;
+                while (separator < line.size()) {
+                    if (std::isspace(static_cast<unsigned char>(line[separator])) != 0) {
+                        const size_t runEnd = separator + 1;
+                        if (runEnd < line.size() &&
+                            std::isspace(static_cast<unsigned char>(line[runEnd])) != 0) {
+                            foundSeparator = true;
+                            break;
+                        }
+                    }
+                    ++separator;
                 }
-                continue;
+                if (!foundSeparator) {
+                    toks.push_back(line.substr(columnStart));
+                    break;
+                }
+                toks.push_back(line.substr(columnStart, separator - columnStart));
+                columnStart = separator;
+                while (columnStart < line.size() &&
+                    std::isspace(static_cast<unsigned char>(line[columnStart])) != 0) {
+                    ++columnStart;
+                }
             }
 
-            std::istringstream lss(line);
-            std::string tok;
-            std::vector<std::string> toks;
-            while (lss >> tok) toks.push_back(tok);
-
-            if (toks.size() < 3) continue;
+            if (toks.size() < 3) {
+                std::istringstream fallback(line);
+                std::string token;
+                toks.clear();
+                while (fallback >> token) toks.push_back(std::move(token));
+                if (toks.size() < 3) continue;
+            }
 
             DistroInfo d;
             size_t startIdx = 0;
-            if (toks[0] == "*") {
+            if (toks[startIdx] == "*") {
                 d.isDefault = true;
-                startIdx = 1;
+                ++startIdx;
+            } else if (toks[startIdx].size() >= 2 && toks[startIdx][0] == '*') {
+                d.isDefault = true;
+                toks[startIdx].erase(0, 1);
+                const size_t nameStart = toks[startIdx].find_first_not_of(" \t");
+                if (nameStart != std::string::npos) toks[startIdx].erase(0, nameStart);
             }
 
-            // Right-to-Left parsing guarantees distro names with spaces are preserved
             d.version = toks.back();
+            if (d.version.empty() ||
+                !std::all_of(d.version.begin(), d.version.end(), [](unsigned char ch) {
+                    return std::isdigit(ch) != 0;
+                })) {
+                continue;
+            }
             toks.pop_back();
             d.state = toks.back();
             toks.pop_back();
 
-            std::string nameBuilder;
-            for (size_t i = startIdx; i < toks.size(); ++i) {
-                if (!nameBuilder.empty()) nameBuilder += " ";
-                nameBuilder += toks[i];
+            if (startIdx < toks.size()) {
+                d.name = toks[startIdx];
+                for (size_t i = startIdx + 1; i < toks.size(); ++i) {
+                    if (!d.name.empty()) d.name += " ";
+                    d.name += toks[i];
+                }
             }
-            d.name = nameBuilder;
 
             if (!d.name.empty()) list.push_back(d);
         }
         return list;
     }
 
-    static std::vector<OnlineDistro> ListOnline() {
+    static std::vector<DistroInfo> ListDistros(ProcessResult* resultOut = nullptr) {
+        ProcessResult r = Sys::Exec({ L"-l", L"-v" }, 5000);
+        if (resultOut) *resultOut = r;
+        return r.success() ? ParseDistros(r.stdOut) : std::vector<DistroInfo>{};
+    }
+
+    static std::vector<OnlineDistro> ParseOnline(const std::string& output) {
         std::vector<OnlineDistro> catalog;
-        ProcessResult r = Sys::Exec({ L"--list", L"--online" }, 10000);
-        if (!r.success()) return catalog;
-
-        std::istringstream iss(r.stdOut);
+        std::istringstream iss(output);
         std::string line;
-        bool headerPassed = false;
-
         while (std::getline(iss, line)) {
-            if (line.empty()) continue;
-            if (line.find("NAME") != std::string::npos && line.find("FRIENDLY NAME") != std::string::npos) {
-                headerPassed = true;
-                continue;
+            const size_t contentStart = line.find_first_not_of(" \t");
+            if (contentStart == std::string::npos) continue;
+            line.erase(0, contentStart);
+            const size_t lineEnd = line.find_last_not_of(" \t\r");
+            if (lineEnd == std::string::npos) continue;
+            line.erase(lineEnd + 1);
+
+            if (line[0] == '*') {
+                line.erase(0, 1);
+                const size_t idStart = line.find_first_not_of(" \t");
+                if (idStart == std::string::npos) continue;
+                line.erase(0, idStart);
             }
-            if (headerPassed) {
-                std::istringstream lss(line);
-                std::string id, friendly;
-                if (lss >> id) {
-                    if (id == "*") {
-                        if (!(lss >> id)) continue;
-                    }
-                    std::getline(lss, friendly);
-                    friendly.erase(0, friendly.find_first_not_of(" \t"));
-                    catalog.push_back({ id, friendly.empty() ? id : friendly });
-                }
+            const size_t separator = line.find_first_of(" \t");
+            if (separator == std::string::npos) continue;
+            size_t friendlyStart = separator;
+            while (friendlyStart < line.size() &&
+                (line[friendlyStart] == ' ' || line[friendlyStart] == '\t')) {
+                ++friendlyStart;
             }
+            if (friendlyStart - separator < 2) continue;
+
+            std::string id = line.substr(0, separator);
+            std::string friendlyName = line.substr(friendlyStart);
+            if (id.empty()) continue;
+            const bool validId = std::all_of(id.begin(), id.end(), [](unsigned char ch) {
+                return std::isalnum(ch) != 0 || ch == '-' || ch == '_' || ch == '.';
+            });
+            if (!validId) continue;
+            const bool headerLike = std::all_of(id.begin(), id.end(), [](unsigned char ch) {
+                return std::isupper(ch) != 0;
+            }) && std::all_of(friendlyName.begin(), friendlyName.end(), [](unsigned char ch) {
+                return std::isupper(ch) != 0 || std::isspace(ch) != 0;
+            });
+            if (headerLike) continue;
+            catalog.push_back({ std::move(id), friendlyName });
         }
         return catalog;
+    }
+
+    static std::vector<OnlineDistro> ListOnline(ProcessResult* resultOut = nullptr) {
+        ProcessResult r = Sys::Exec({ L"--list", L"--online" }, 10000);
+        if (resultOut) *resultOut = r;
+        return r.success() ? ParseOnline(r.stdOut) : std::vector<OnlineDistro>{};
+    }
+
+    static std::vector<WslContainer> ParseContainers(
+        const std::string& output,
+        std::string& error
+    ) {
+        std::vector<WslContainer> containers;
+        error.clear();
+        std::istringstream lines(output);
+        std::string line;
+        while (std::getline(lines, line)) {
+            const size_t first = line.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) continue;
+            const size_t last = line.find_last_not_of(" \t\r\n");
+            line = line.substr(first, last - first + 1);
+            if (line.size() > 256 || !Sys::IsValidArg(Sys::Utf8ToWide(line))) {
+                error = "wslc returned an invalid container ID.";
+                containers.clear();
+                return containers;
+            }
+            containers.push_back({ line });
+        }
+        return containers;
     }
 
     static ProcessResult ListContainers(std::vector<WslContainer>& containers) {
@@ -828,18 +936,10 @@ public:
         ProcessResult result = Sys::ExecWithExecutable(wslcExe, { L"list", L"--all", L"--quiet" }, 15000);
         if (!result.success()) return result;
 
-        std::istringstream lines(result.stdOut);
-        std::string line;
-        while (std::getline(lines, line)) {
-            const size_t first = line.find_first_not_of(" \t\r\n");
-            if (first == std::string::npos) continue;
-            const size_t last = line.find_last_not_of(" \t\r\n");
-            line = line.substr(first, last - first + 1);
-            if (line.size() > 256 || !Sys::IsValidArg(Sys::Utf8ToWide(line))) {
-                containers.clear();
-                return { -1, "", "wslc returned an invalid container ID." };
-            }
-            containers.push_back({ line });
+        std::string parseError;
+        containers = ParseContainers(result.stdOut, parseError);
+        if (!parseError.empty()) {
+            return { -1, "", parseError };
         }
         return result;
     }

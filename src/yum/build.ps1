@@ -6,10 +6,14 @@ param(
 )
 $ErrorActionPreference='Stop'
 $ToolName='yum'
-$SourceFiles=@("yum.c", "command_line.c", "command_line_escaping.c", "winget_dispatch.c", "windows_update_query.c", "privilege_check.c", "windows_update_install.c", "package_install.c", "package_remove.c", "package_search.c", "package_info.c", "package_list.c", "package_upgrade.c", "repository_list.c", "repository_add.c", "repository_remove.c", "help.c", "rpm_dispatch.c", "package_clean.c")
 Push-Location $PSScriptRoot
 try {
     if($Clean){Remove-Item *.obj,*.o,"$ToolName.exe",*.pdb,*.ilk -Force -ErrorAction SilentlyContinue;return}
+    $SourceFiles=@(Get-Content 'build_sources.txt' | Where-Object { $_.Trim() -ne '' })
+    $MissingSources=@($SourceFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+    if($MissingSources.Count -gt 0){throw "Missing source module(s): $($MissingSources -join ', ')"}
+    $UnlistedSources=@(Get-ChildItem -File -Filter '*.c' | Where-Object { $_.Name -notin $SourceFiles })
+    if($UnlistedSources.Count -gt 0){throw "Source module(s) missing from build_sources.txt: $(($UnlistedSources.Name) -join ', ')"}
     if($Compiler -eq 'auto'){
         if(Get-Command clang -ErrorAction SilentlyContinue){$Compiler='clang'}
         elseif(Get-Command cl.exe -ErrorAction SilentlyContinue){$Compiler='cl'}

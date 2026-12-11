@@ -49,6 +49,7 @@
 namespace AwkSafe {
     bool ParseInteger(const std::string& text, int& value);
     bool CompileRegex(const std::string& pattern, std::regex& re, std::regex::flag_type flags = std::regex::ECMAScript);
+    bool CompileAwkRegex(const std::string& pattern, std::regex& re, std::regex::flag_type flags = std::regex::ECMAScript);
 }
 
 class StringUtils {

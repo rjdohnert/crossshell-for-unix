@@ -143,16 +143,19 @@ bool ensure_toolchain_ready(CompilerType compiler, string& error) {
 #endif
 }
 
-bool run_native_command(const string& cmd, const Options& opts, const string& prefix) {
+bool run_native_command(const string& executable, const vector<string>& args,
+                        const Options& opts, const string& prefix) {
     if (opts.verbose || opts.dry_run) {
-        cout << prefix << cmd << "\n";
+        cout << prefix << shell_quote(executable);
+        for (const auto& arg : args) cout << " " << shell_quote(arg);
+        cout << "\n";
     }
     if (opts.dry_run) {
         return true;
     }
 
     string output;
-    int status = run_cmd(cmd, output);
+    int status = run_cmd_argv(executable, args, output);
     if (status != 0) {
         cerr << "libtool: command failed (mode=" << mode_to_string(opts.mode) << ")\n";
         if (!output.empty()) {
@@ -167,6 +170,35 @@ bool run_native_command(const string& cmd, const Options& opts, const string& pr
             cout << "\n";
         }
     }
+    return true;
+}
+
+bool resolve_tool_command(const string& specification, string& executable,
+                          vector<string>& prefix_args) {
+    std::error_code ec;
+    if (fs::is_regular_file(specification, ec) && !ec) {
+        executable = specification;
+        prefix_args.clear();
+        return true;
+    }
+
+    vector<string> tokens;
+    if (!split_command_args(specification, tokens) || tokens.empty()) {
+        cerr << "libtool: error: invalid compiler command\n";
+        return false;
+    }
+    executable = tokens.front();
+    prefix_args.assign(tokens.begin() + 1, tokens.end());
+    return true;
+}
+
+bool append_flag_args(const string& flags, vector<string>& args, const char* name) {
+    vector<string> parsed;
+    if (!split_command_args(flags, parsed)) {
+        cerr << "libtool: error: malformed quoting in " << name << "\n";
+        return false;
+    }
+    args.insert(args.end(), parsed.begin(), parsed.end());
     return true;
 }
 
@@ -190,24 +222,23 @@ bool compile_source(const Options& opts, CompilerType compiler_type, const strin
     }
 
     const bool use_cxx = normalize_tag(opts.tag) != "CC";
-    string cmd = shell_quote(compiler);
+    string executable;
+    vector<string> args;
+    if (!resolve_tool_command(compiler, executable, args) ||
+        !append_flag_args(opts.cflags, args, "compiler flags")) {
+        return false;
+    }
     if (compiler_type == CompilerType::MSVC) {
-        cmd += " /nologo";
+        args.push_back("/nologo");
         if (use_cxx) {
-            cmd += " /EHsc";
+            args.push_back("/EHsc");
         }
-        if (!opts.cflags.empty()) {
-            cmd += " " + opts.cflags;
-        }
-        cmd += " /c " + shell_quote(source_path) + " /Fo" + shell_quote(object_path);
+        args.insert(args.end(), {"/c", source_path, "/Fo" + object_path});
     } else {
-        if (!opts.cflags.empty()) {
-            cmd += " " + opts.cflags;
-        }
-        cmd += " -c " + shell_quote(source_path) + " -o " + shell_quote(object_path);
+        args.insert(args.end(), {"-c", source_path, "-o", object_path});
     }
 
-    return run_native_command(cmd, opts, "libtool: compile: ");
+    return run_native_command(executable, args, opts, "libtool: compile: ");
 }
 
 bool collect_link_inputs(const Options& opts, CompilerType compiler_type, const string& compiler, vector<string>& objects) {
@@ -304,47 +335,41 @@ bool run_link_mode(const Options& opts) {
         }
     }
 
-    string joined_inputs;
-    for (const auto& input : link_inputs) {
-        joined_inputs += " " + shell_quote(input);
-    }
-
-    string cmd;
+    string executable;
+    vector<string> args;
     if (opts.build_static) {
 #if defined(PLATFORM_WINDOWS)
-        cmd = "lib.exe /nologo /OUT:" + shell_quote(output) + joined_inputs;
+        executable = "lib.exe";
+        args = {"/nologo", "/OUT:" + output};
 #else
-        cmd = "ar rcs " + shell_quote(output) + joined_inputs;
+        executable = "ar";
+        args = {"rcs", output};
 #endif
+        args.insert(args.end(), link_inputs.begin(), link_inputs.end());
     } else if (opts.build_shared || opts.build_module) {
-        cmd = shell_quote(compiler);
+        if (!resolve_tool_command(compiler, executable, args)) return false;
         if (compiler_type == CompilerType::MSVC) {
-            cmd += " /nologo /LD /Fe" + shell_quote(output) + joined_inputs;
+            args.insert(args.end(), {"/nologo", "/LD", "/Fe" + output});
         } else {
-            cmd += " -shared -o " + shell_quote(output) + joined_inputs;
+            args.insert(args.end(), {"-shared", "-o", output});
         }
-        if (!opts.ldflags.empty()) {
-            cmd += " " + opts.ldflags;
-        }
-        if (!opts.libs.empty()) {
-            cmd += " " + opts.libs;
-        }
+        args.insert(args.end(), link_inputs.begin(), link_inputs.end());
     } else {
-        cmd = shell_quote(compiler);
+        if (!resolve_tool_command(compiler, executable, args)) return false;
         if (compiler_type == CompilerType::MSVC) {
-            cmd += " /nologo /Fe" + shell_quote(output) + joined_inputs;
+            args.insert(args.end(), {"/nologo", "/Fe" + output});
         } else {
-            cmd += " -o " + shell_quote(output) + joined_inputs;
+            args.insert(args.end(), {"-o", output});
         }
-        if (!opts.ldflags.empty()) {
-            cmd += " " + opts.ldflags;
-        }
-        if (!opts.libs.empty()) {
-            cmd += " " + opts.libs;
-        }
+        args.insert(args.end(), link_inputs.begin(), link_inputs.end());
     }
 
-    return run_native_command(cmd, opts, "libtool: link: ");
+    if (!opts.build_static &&
+        (!append_flag_args(opts.ldflags, args, "linker flags") ||
+         !append_flag_args(opts.libs, args, "library flags"))) {
+        return false;
+    }
+    return run_native_command(executable, args, opts, "libtool: link: ");
 }
 
 bool run_install_mode(const Options& opts) {

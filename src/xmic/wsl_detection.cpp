@@ -184,82 +184,82 @@ bool CollectWslDetectionResult(const WmiTargetConfig& target, const std::wstring
     }
 
     IWbemServices* pRegSvc = NULL;
+    result.attemptedRegistry = true;
     if (!ConnectWmiServices(target, L"ROOT\\DEFAULT", securityConfig, wmiLocale, &pRegSvc)) {
         AppendWslDiagnostic(result, L"Unable to connect to ROOT\\DEFAULT for WSL registry probing.");
         AppendWslError(result, WslProbeError::RegistryUnavailable, L"WMI connection to ROOT\\DEFAULT failed.");
-        return false;
+    } else {
+        IWbemClassObject* pRegClass = NULL;
+        HRESULT hr = pRegSvc->GetObject(_bstr_t(L"StdRegProv"), 0, NULL, &pRegClass, NULL);
+        if (SUCCEEDED(hr) && pRegClass != NULL) {
+            result.registryAccessible = true;
+            const unsigned long HKEY_CURRENT_USER_HIVE = 0x80000001;
+            const std::wstring lxssPath = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss";
+
+            std::vector<std::wstring> distroKeys;
+            std::wstring defaultDistroGuid = ReadRegistryStringValueWithHive(
+                pRegSvc,
+                pRegClass,
+                HKEY_CURRENT_USER_HIVE,
+                lxssPath,
+                L"DefaultDistribution"
+            );
+
+            int distroCount = 0;
+            if (EnumRegistrySubKeysWithHive(pRegSvc, pRegClass, HKEY_CURRENT_USER_HIVE, lxssPath, distroKeys)) {
+                for (const auto& key : distroKeys) {
+                    std::wstring subKey = lxssPath + L"\\" + key;
+                    std::wstring distroName = ReadRegistryStringValueWithHive(
+                        pRegSvc,
+                        pRegClass,
+                        HKEY_CURRENT_USER_HIVE,
+                        subKey,
+                        L"DistributionName"
+                    );
+
+                    if (distroName.empty()) continue;
+
+                    unsigned long version = 0;
+                    std::wstring value = L"Version Unknown";
+                    if (ReadRegistryDwordValueWithHive(
+                        pRegSvc, pRegClass, HKEY_CURRENT_USER_HIVE, subKey, L"Version", version)) {
+                        value = L"WSL" + std::to_wstring(version);
+                    }
+                    if (!defaultDistroGuid.empty() &&
+                        _wcsicmp(defaultDistroGuid.c_str(), key.c_str()) == 0) {
+                        value += L" (Default)";
+                    }
+
+                    result.distros.push_back({ distroName, value });
+                    ++distroCount;
+                }
+            }
+
+            if (distroCount > 0) {
+                result.foundDistros = true;
+                result.status = WslProbeError::None;
+            }
+            pRegClass->Release();
+        } else {
+            AppendWslDiagnostic(result, L"StdRegProv access failed; falling back to direct registry and CLI probing.");
+            AppendWslError(result, WslProbeError::AccessDenied, L"StdRegProv access failed.");
+        }
     }
 
-    result.attemptedRegistry = true;
-
-    IWbemClassObject* pRegClass = NULL;
-    HRESULT hr = pRegSvc->GetObject(_bstr_t(L"StdRegProv"), 0, NULL, &pRegClass, NULL);
-    if (SUCCEEDED(hr) && pRegClass != NULL) {
-        result.registryAccessible = true;
-        const unsigned long HKEY_CURRENT_USER_HIVE = 0x80000001;
-        const std::wstring lxssPath = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss";
-
-        std::vector<std::wstring> distroKeys;
-        std::wstring defaultDistroGuid = ReadRegistryStringValueWithHive(
-            pRegSvc,
-            pRegClass,
-            HKEY_CURRENT_USER_HIVE,
-            lxssPath,
-            L"DefaultDistribution"
-        );
-
-        int distroCount = 0;
-        if (EnumRegistrySubKeysWithHive(pRegSvc, pRegClass, HKEY_CURRENT_USER_HIVE, lxssPath, distroKeys)) {
-            for (const auto& key : distroKeys) {
-                std::wstring subKey = lxssPath + L"\\" + key;
-                std::wstring distroName = ReadRegistryStringValueWithHive(
-                    pRegSvc,
-                    pRegClass,
-                    HKEY_CURRENT_USER_HIVE,
-                    subKey,
-                    L"DistributionName"
-                );
-
-                if (distroName.empty()) {
-                    continue;
-                }
-
-                unsigned long version = 0;
-                std::wstring value = L"Version Unknown";
-                if (ReadRegistryDwordValueWithHive(pRegSvc, pRegClass, HKEY_CURRENT_USER_HIVE, subKey, L"Version", version)) {
-                    value = L"WSL" + std::to_wstring(version);
-                }
-
-                if (!defaultDistroGuid.empty() && _wcsicmp(defaultDistroGuid.c_str(), key.c_str()) == 0) {
-                    value += L" (Default)";
-                }
-
-                result.distros.push_back({ distroName, value });
-                ++distroCount;
-            }
+    if (!result.foundDistros) {
+        std::vector<std::pair<std::wstring, std::wstring>> directDistros;
+        bool directOk = EnumerateWslDistrosFromRegistry(
+            HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss", directDistros);
+        if (!directOk) {
+            directOk = EnumerateWslDistrosFromRegistry(
+                HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss", directDistros);
         }
-
-        if (distroCount == 0) {
-            std::vector<std::pair<std::wstring, std::wstring>> directDistros;
-            bool directOk = EnumerateWslDistrosFromRegistry(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss", directDistros);
-            if (!directOk) {
-                directOk = EnumerateWslDistrosFromRegistry(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss", directDistros);
-            }
-            if (directOk) {
-                result.distros.insert(result.distros.end(), directDistros.begin(), directDistros.end());
-                AppendWslDiagnostic(result, L"Detected WSL distributions via direct registry fallback.");
-            }
-        }
-
-        if (!result.distros.empty()) {
+        if (directOk) {
+            result.distros.insert(result.distros.end(), directDistros.begin(), directDistros.end());
             result.foundDistros = true;
             result.status = WslProbeError::None;
+            AppendWslDiagnostic(result, L"Detected WSL distributions via direct registry fallback.");
         }
-
-        pRegClass->Release();
-    } else {
-        AppendWslDiagnostic(result, L"StdRegProv access failed; falling back to direct registry and CLI probing.");
-        AppendWslError(result, WslProbeError::AccessDenied, L"StdRegProv access failed.");
     }
 
     if (!result.foundDistros) {

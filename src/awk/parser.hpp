@@ -37,9 +37,6 @@
 #include "context.hpp"
 
 class OptionParser {
-private:
-    ScriptLoader m_scriptLoader;
-
 public:
     static void DisplayHelp();
     static void DisplayVersion();

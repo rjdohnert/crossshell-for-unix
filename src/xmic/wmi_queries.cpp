@@ -551,7 +551,7 @@ bool PrintInstalledAppsViaPowerShellTransport(const WmiTargetConfig& target, int
         script += L"$records = $records | Sort-Object Name,Version,Publisher;";
 
         if (g_outputOptions.format == OutputFormat::Json) {
-            script += L"$records | ConvertTo-Json -Depth 4 -Compress";
+            script += L"ConvertTo-Json -InputObject @($records) -Depth 4 -Compress";
         } else if (g_outputOptions.format == OutputFormat::Csv) {
             script += L"$csv=$records | ConvertTo-Csv -NoTypeInformation;";
             if (g_outputOptions.noHeader) {

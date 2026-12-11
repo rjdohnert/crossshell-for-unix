@@ -63,14 +63,14 @@ try {
     $binOut = "awk.exe"
 
     if ($selectedCompiler -eq 'clang++') {
-        $cmdArgs = @("-std=c++17", "-O2") + $sources + @("-lwbemuuid", "-lole32", "-loleaut32", "-ladvapi32", "-o", $binOut)
+        $cmdArgs = @("-std=c++17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror") + $sources + @("-lwbemuuid", "-lole32", "-loleaut32", "-ladvapi32", "-o", $binOut)
         & clang++ $cmdArgs
     } elseif ($selectedCompiler -eq 'cl') {
-        $cmdArgs = @("/nologo", "/EHsc", "/std:c++17", "/O2") + $sources + @("wbemuuid.lib", "ole32.lib", "oleaut32.lib", "advapi32.lib", "/Fe:$binOut")
+        $cmdArgs = @("/nologo", "/EHsc", "/std:c++17", "/O2", "/W4", "/WX") + $sources + @("wbemuuid.lib", "ole32.lib", "oleaut32.lib", "advapi32.lib", "/Fe:$binOut")
         & cl $cmdArgs
         Remove-Item -Path "*.obj" -Force -ErrorAction SilentlyContinue
     } elseif ($selectedCompiler -eq 'g++') {
-        $cmdArgs = @("-std=c++17", "-O2") + $sources + @("-lwbemuuid", "-lole32", "-loleaut32", "-ladvapi32", "-o", $binOut)
+        $cmdArgs = @("-std=c++17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror") + $sources + @("-lwbemuuid", "-lole32", "-loleaut32", "-ladvapi32", "-o", $binOut)
         & g++ $cmdArgs
     }
 

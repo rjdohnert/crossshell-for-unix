@@ -5,7 +5,9 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstdio>
+#include <cwctype>
 #include <deque>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -18,6 +20,7 @@
 #include <string>
 #include <variant>
 #include <vector>
+#include <utility>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -38,7 +41,35 @@ bool ParseInteger(const std::string& text, int& value);
 bool CompileRegex(const std::string& pattern, std::regex& re,
                   std::regex::flag_type flags = std::regex::ECMAScript,
                   std::string* error = nullptr);
+struct DecodedUtf8 {
+    std::wstring text;
+    std::vector<size_t> byte_offsets;
+    bool valid = true;
+};
+DecodedUtf8 DecodeUtf8(const std::string& bytes);
+std::string EncodeUtf8(const std::wstring& text);
+bool CompileRegex(const std::string& pattern, std::wregex& re,
+                  std::regex_constants::syntax_option_type flags =
+                      std::regex_constants::ECMAScript,
+                  std::string* error = nullptr);
+std::string TranslatePosixRegex(const std::string& pattern, bool extended);
+bool LooksBinary(const std::string& bytes);
 }
+
+class GrepPerlRegex {
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+public:
+    GrepPerlRegex();
+    ~GrepPerlRegex();
+    GrepPerlRegex(GrepPerlRegex&&) noexcept;
+    GrepPerlRegex& operator=(GrepPerlRegex&&) noexcept;
+    bool Compile(const std::string& pattern, bool ignore_case, std::string* error = nullptr);
+    bool Match(const std::wstring& text, size_t start, size_t& index,
+               size_t& length) const;
+    bool FullMatch(const std::wstring& text, size_t& length) const;
+    static const char* Backend();
+};
 
 class GrepStringUtils {
 public:
@@ -103,13 +134,13 @@ struct GrepOptions {
     bool invert_match = false;
     bool fixed_strings = false;
     bool extended_regex = false;
+    bool perl_regexp = false;
     bool quiet = false;
     bool no_messages = false;
     bool text_mode = false;
+    std::string binary_action = "binary";
     bool byte_offset = false;
     bool null_output = false;
-    bool binary_files_without_match = false;
-    bool binary_mode = false;
     bool word_regexp = false;
     bool line_regexp = false;
     bool line_number = false;
@@ -120,6 +151,7 @@ struct GrepOptions {
     bool with_filename = false;
     bool no_filename = false;
     bool recursive = false;
+    bool follow_symlinks = false;
     bool json_mode = false;
     bool text_only = false;
     bool color = true;
@@ -131,6 +163,9 @@ struct GrepOptions {
     int after_context = 0;
     std::vector<std::string> file_paths;
     std::vector<std::string> object_sources;
+    std::vector<std::string> include_globs;
+    std::vector<std::string> exclude_globs;
+    std::vector<std::string> exclude_dir_globs;
 };
 
 extern const std::string COLOR_RESET;
@@ -142,6 +177,7 @@ extern const std::string COLOR_SEP;
 class ObjectEvaluator {
 public:
     Value resolve_path(const Value& root, const std::string& path_str) const;
+    bool valid_expression(const std::string& expression) const;
     bool eval_expression(const std::string& expr, const Value& obj,
                          const std::string& raw_line, bool ignore_case = false) const;
 };
@@ -154,7 +190,8 @@ struct MatchResult {
 
 class GrepEngine {
     GrepOptions opts;
-    std::vector<std::regex> compiled_regexes;
+    std::vector<std::wregex> compiled_regexes;
+    std::vector<GrepPerlRegex> compiled_perl_regexes;
     ObjectEvaluator object_evaluator;
     std::string compile_error;
 public:
@@ -168,14 +205,22 @@ private:
 
 struct ContextLine {
     long long line_num;
+    unsigned long long byte_offset;
     std::string line;
+};
+
+struct StreamResult {
+    long long match_count = 0;
+    bool selected = false;
+    bool io_error = false;
 };
 
 class StreamProcessor {
 public:
     StreamProcessor(const GrepOptions& options, GrepEngine& grep_engine);
-    void CollectFilesRecursive(const fs::path& dir, std::vector<std::string>& files) const;
-    long long ProcessStream(std::istream& in, const std::string& filename, bool show_filename);
+    bool CollectFilesRecursive(const fs::path& dir, std::vector<std::string>& files,
+                                std::vector<std::string>& errors) const;
+    StreamResult ProcessStream(std::istream& in, const std::string& filename, bool show_filename);
 private:
     const GrepOptions& opts;
     GrepEngine& engine;

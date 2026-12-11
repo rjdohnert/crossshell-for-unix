@@ -2,7 +2,30 @@
 set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 TOOL_NAME="rpm"
-SOURCE_FILES="archive_extraction_engine.cpp base64_codec.cpp cng_crypto_engine.cpp dependency_engine.cpp evr_engine.cpp help_formatter.cpp persistent_wal_journal.cpp rpm_app.cpp rpm_database.cpp rpm_package.cpp rpm.cpp scriptlet_runner.cpp security_engine.cpp"
+while IFS='=' read -r key value; do
+    case "$key" in
+        CPP_STANDARD) CPP_STANDARD=$value ;;
+        OPTIMIZATION) OPTIMIZATION=$value ;;
+        DEFINES) DEFINES=$value ;;
+        LIBRARIES) LIBRARIES=$value ;;
+    esac
+done < build_config.txt
+SOURCE_FILES=""
+while IFS= read -r source; do
+    [ -n "$source" ] && SOURCE_FILES="$SOURCE_FILES $source"
+done < build_sources.txt
+GNU_DEFINES=""
+MSVC_DEFINES=""
+for define in $DEFINES; do
+    GNU_DEFINES="$GNU_DEFINES -D$define"
+    MSVC_DEFINES="$MSVC_DEFINES /D$define"
+done
+GNU_LIBS=""
+MSVC_LIBS=""
+for library in $LIBRARIES; do
+    GNU_LIBS="$GNU_LIBS -l$library"
+    MSVC_LIBS="$MSVC_LIBS $library.lib"
+done
 NO_INSTALL=0
 for arg in "$@"; do
     case "$arg" in
@@ -12,12 +35,12 @@ for arg in "$@"; do
     esac
 done
 if command -v clang++ >/dev/null 2>&1; then
-    clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "$TOOL_NAME.exe" $SOURCE_FILES -lbcrypt -ladvapi32 -lshell32 -lole32
+    clang++ -std=c++"$CPP_STANDARD" -"$OPTIMIZATION" $GNU_DEFINES -o "$TOOL_NAME.exe" $SOURCE_FILES $GNU_LIBS
 elif command -v g++ >/dev/null 2>&1; then
-    g++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX  -o "$TOOL_NAME.exe" $SOURCE_FILES -lbcrypt -ladvapi32 -lshell32 -lole32
+    g++ -std=c++"$CPP_STANDARD" -"$OPTIMIZATION" $GNU_DEFINES -o "$TOOL_NAME.exe" $SOURCE_FILES $GNU_LIBS
 elif command -v cl.exe >/dev/null 2>&1; then
     export MSYS_NO_PATHCONV=1
-    cl.exe /nologo /std:c++17 /O2 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:$TOOL_NAME.exe" $SOURCE_FILES bcrypt.lib advapi32.lib shell32.lib ole32.lib
+    cl.exe /nologo /std:c++"$CPP_STANDARD" /"$OPTIMIZATION" /EHsc $MSVC_DEFINES "/Fe:$TOOL_NAME.exe" $SOURCE_FILES $MSVC_LIBS
 else
     echo "No suitable Windows C++ compiler found (clang++, g++, or cl.exe required)." >&2
     exit 1

@@ -1,0 +1,15 @@
+RPM transaction and persistence hardening
+
+- Reject absolute, drive-qualified, traversal, and root-escaping archive paths.
+- Validate tar payload entries before extraction, including rejecting links and special files.
+- Journal package file creation, replacement, deletion, and directory creation; persist write-ahead
+  records and restore files when install, upgrade, erase, or database persistence fails.
+- Recover transactions from the journal directory derived from the configured RPM root.
+- Persist database manifests through flushed temporary files and atomic replacement, and report
+  persistence errors to install and erase operations.
+- Share RPM build source and compiler settings across the platform build scripts.
+- Add focused path validation, transaction recovery, rollback, and database failure tests.
+
+Arbitrary filesystem side effects performed by package scriptlets are outside the file journal:
+scriptlets execute as child processes and can modify unrelated paths that RPM cannot observe or
+reverse reliably.

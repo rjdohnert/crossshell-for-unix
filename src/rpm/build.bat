@@ -1,7 +1,6 @@
 @echo off
 setlocal EnableExtensions
 set TOOL_NAME=rpm
-set SOURCE_FILES=archive_extraction_engine.cpp base64_codec.cpp cng_crypto_engine.cpp dependency_engine.cpp evr_engine.cpp help_formatter.cpp persistent_wal_journal.cpp rpm_app.cpp rpm_database.cpp rpm_package.cpp rpm.cpp scriptlet_runner.cpp security_engine.cpp
 set NO_INSTALL=0
 set CLEAN=0
 :parse
@@ -23,6 +22,21 @@ shift /1
 goto parse
 :configure
 pushd "%~dp0" || exit /b 1
+for /f "tokens=1,* delims==" %%A in (build_config.txt) do set "%%A=%%B"
+set SOURCE_FILES=
+for /f "usebackq delims=" %%S in ("build_sources.txt") do set "SOURCE_FILES=!SOURCE_FILES! %%S"
+set GNU_DEFINES=
+set MSVC_DEFINES=
+for %%D in (%DEFINES%) do (
+    set "GNU_DEFINES=!GNU_DEFINES! -D%%D"
+    set "MSVC_DEFINES=!MSVC_DEFINES! /D%%D"
+)
+set GNU_LIBS=
+set MSVC_LIBS=
+for %%L in (%LIBRARIES%) do (
+    set "GNU_LIBS=!GNU_LIBS! -l%%L"
+    set "MSVC_LIBS=!MSVC_LIBS! %%L.lib"
+)
 if "%CLEAN%"=="1" goto clean
 where clang++ >nul 2>nul
 if not errorlevel 1 goto clang
@@ -34,13 +48,13 @@ echo No suitable C++ compiler found (clang++, cl.exe, or g++ required).
 set RESULT=1
 goto done
 :clang
-clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "%TOOL_NAME%.exe" %SOURCE_FILES% -lbcrypt -ladvapi32 -lshell32 -lole32
+clang++ -std=c++%CPP_STANDARD% -%OPTIMIZATION% %GNU_DEFINES% -o "%TOOL_NAME%.exe" %SOURCE_FILES% %GNU_LIBS%
 goto compiled
 :msvc
-cl.exe /nologo /std:c++17 /O2 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:%TOOL_NAME%.exe" %SOURCE_FILES% bcrypt.lib advapi32.lib shell32.lib ole32.lib
+cl.exe /nologo /std:c++%CPP_STANDARD% /%OPTIMIZATION% /EHsc %MSVC_DEFINES% "/Fe:%TOOL_NAME%.exe" %SOURCE_FILES% %MSVC_LIBS%
 goto compiled
 :gcc
-g++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX  -o "%TOOL_NAME%.exe" %SOURCE_FILES% -lbcrypt -ladvapi32 -lshell32 -lole32
+g++ -std=c++%CPP_STANDARD% -%OPTIMIZATION% %GNU_DEFINES% -o "%TOOL_NAME%.exe" %SOURCE_FILES% %GNU_LIBS%
 :compiled
 set RESULT=%errorlevel%
 if not "%RESULT%"=="0" goto done

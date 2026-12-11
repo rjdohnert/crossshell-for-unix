@@ -70,6 +70,7 @@ Standardized Section Index
 #ifdef _WIN32
 #include <wininet.h>
 #pragma comment(lib, "wininet.lib")
+#pragma comment(lib, "advapi32.lib")
 #endif
 #include <unordered_set>
 #include "cbasic_common.hpp"
@@ -134,11 +135,32 @@ enum class OpCode {
     CMD_ZIP_PACK, CMD_ZIP_UNPACK,
     FN_STRING, FN_SPACE, FN_SPC,
     FN_TIMER, FN_DATE, FN_TIME, FN_ERRSTR,
+    ENTER_PROC, REDIM_ARRAY, CMD_MID_ASSIGN,
+    FN_LBOUND, FN_UBOUND, FN_FREEFILE,
+    CMD_SHELL, FN_SHELL, FN_EXEC,
+    FN_ENVIRON, CMD_SETENV,
+    FN_REG_GET,
+    FN_JSON_LEN, FN_JSON_GET_AT,
+    FN_HTTP_STATUS, FN_HTTP_REQUEST,
+    FN_GET_BYTES, CMD_PUT_BYTES, FN_BYTES_TO_HEX, FN_HEX_TO_BYTES, FN_GET_BYTE, FN_BYTE_LEN,
+    DEF_TYPE, DEF_TYPE_FIELD, END_DEF_TYPE, INIT_UDT, INIT_UDT_ARRAY,
+    LOAD_FIELD, STORE_FIELD, LOAD_ARRAY_FIELD, STORE_ARRAY_FIELD,
+    FOR_EACH_INIT, FOR_EACH_NEXT,
     RAISE_ERROR,
     SHOW_HELP, SHOW_VERSION, HALT
 };
 
 static std::string g_commandArgs = "";
+
+struct TypeFieldDef {
+    std::string name;
+    Value defaultValue;
+};
+
+struct UserTypeDefinition {
+    std::string name;
+    std::vector<TypeFieldDef> fields;
+};
 
 struct Instruction {
     OpCode op;
@@ -153,11 +175,20 @@ struct CompileTimeForLoop {
     size_t loopStartIp;
     size_t forInitIp;
     std::vector<size_t> exitJumps;
+    bool isForEach = false;
 };
 
 struct CompileTimeWhileLoop {
     size_t conditionIp;
     size_t jumpIfFalseIp;
+    std::vector<size_t> exitJumps;
+};
+
+struct CompileTimeSelect {
+    int testVarIdx = -1;
+    std::vector<size_t> endSelectJumps;
+    size_t prevCaseJumpIp = 0;
+    bool hasCase = false;
 };
 
 struct CompileTimeDoLoop {
@@ -206,8 +237,13 @@ class Compiler {
         bool isFunction = false;
     };
     std::unordered_map<std::string, UserSubroutine> userSubroutines;
+    std::unordered_map<std::string, UserTypeDefinition> userTypes;
     std::vector<std::string> sourceLines;
     std::vector<std::string> compileErrors;
+    std::unordered_set<std::string> currentProcedureLocals;
+    bool insideProcedure = false;
+    std::unordered_set<std::string> constVariables;
+    std::vector<CompileTimeSelect> selectStack;
     int expressionDepth = 0;
     int powerDepth = 0;
     static constexpr int kMaxExpressionDepth = 1024;
@@ -243,6 +279,9 @@ class Compiler {
     }
 
     int getSymbolIndex(const std::string& name) {
+        if (insideProcedure) {
+            currentProcedureLocals.insert(name);
+        }
         if (symbolMap.count(name)) return symbolMap[name];
         int idx = static_cast<int>(symbolTable.size());
         symbolMap[name] = idx;
@@ -256,6 +295,10 @@ class Compiler {
 
     void emit(OpCode op, int operand, int targetIp = -1) {
         code.push_back({op, Value(static_cast<double>(operand)), targetIp, currentSourceLine, {}});
+    }
+
+    void emit(OpCode op, Value operand, int targetIp, std::vector<int> targets) {
+        code.push_back({op, operand, targetIp, currentSourceLine, std::move(targets)});
     }
 
     void reportCompileError(const std::string& message, int line = -1, int col = -1) {
@@ -299,7 +342,7 @@ class Compiler {
     // Reports a compile error on malformed input instead of silently wrapping.
     int parseLineTarget() {
         if (!check(SyntaxTokenType::NUMBER)) return -1;
-        double raw = std::get<double>(advance().value);
+        double raw = asDouble(advance().value);
         return checkedIntValue(raw, "Line number", 0, std::numeric_limits<int>::max(), -1);
     }
 
@@ -307,31 +350,58 @@ class Compiler {
         if (code.size() >= 2 &&
             code.back().op == OpCode::PUSH_VAL &&
             code[code.size() - 2].op == OpCode::PUSH_VAL &&
-            std::holds_alternative<double>(code.back().operand) &&
-            std::holds_alternative<double>(code[code.size() - 2].operand)) {
+            isNumber(code.back().operand) &&
+            isNumber(code[code.size() - 2].operand)) {
             
-            double b = std::get<double>(code.back().operand);
-            code.pop_back();
-            double a = std::get<double>(code.back().operand);
-            code.pop_back();
+            bool bothInt = isInt(code.back().operand) && isInt(code[code.size() - 2].operand);
+            if (bothInt) {
+                int64_t b = asInt64(code.back().operand);
+                int64_t a = asInt64(code[code.size() - 2].operand);
+                code.pop_back();
+                code.pop_back();
 
-            double res = 0.0;
-            bool folded = true;
+                bool folded = true;
+                Value res;
 
-            switch (op) {
-                case OpCode::ADD: res = a + b; break;
-                case OpCode::SUB: res = a - b; break;
-                case OpCode::MUL: res = a * b; break;
-                case OpCode::DIV: res = (b != 0.0) ? a / b : 0.0; break;
-                case OpCode::INT_DIV: res = (b != 0.0) ? std::floor(a / b) : 0.0; break;
-                case OpCode::MODULO: res = (b != 0.0) ? std::fmod(a, b) : 0.0; break;
-                case OpCode::POW: res = std::pow(a, b); break;
-                default: folded = false; break;
-            }
+                switch (op) {
+                    case OpCode::ADD: res = a + b; break;
+                    case OpCode::SUB: res = a - b; break;
+                    case OpCode::MUL: res = a * b; break;
+                    case OpCode::DIV: res = (b != 0) ? (static_cast<double>(a) / static_cast<double>(b)) : 0.0; break;
+                    case OpCode::INT_DIV: res = (b != 0) ? (a / b) : static_cast<int64_t>(0); break;
+                    case OpCode::MODULO: res = (b != 0) ? (a % b) : static_cast<int64_t>(0); break;
+                    case OpCode::POW: res = std::pow(static_cast<double>(a), static_cast<double>(b)); break;
+                    default: folded = false; break;
+                }
 
-            if (folded) {
-                emit(OpCode::PUSH_VAL, res);
-                return;
+                if (folded) {
+                    emit(OpCode::PUSH_VAL, res);
+                    return;
+                }
+            } else {
+                double b = asDouble(code.back().operand);
+                code.pop_back();
+                double a = asDouble(code.back().operand);
+                code.pop_back();
+
+                double res = 0.0;
+                bool folded = true;
+
+                switch (op) {
+                    case OpCode::ADD: res = a + b; break;
+                    case OpCode::SUB: res = a - b; break;
+                    case OpCode::MUL: res = a * b; break;
+                    case OpCode::DIV: res = (b != 0.0) ? a / b : 0.0; break;
+                    case OpCode::INT_DIV: res = (b != 0.0) ? std::floor(a / b) : 0.0; break;
+                    case OpCode::MODULO: res = (b != 0.0) ? std::fmod(a, b) : 0.0; break;
+                    case OpCode::POW: res = std::pow(a, b); break;
+                    default: folded = false; break;
+                }
+
+                if (folded) {
+                    emit(OpCode::PUSH_VAL, res);
+                    return;
+                }
             }
         }
         emit(op);
@@ -418,7 +488,7 @@ class Compiler {
         if (match(SyntaxTokenType::LEFT_PAREN)) {
             parseExpression();
             match(SyntaxTokenType::RIGHT_PAREN);
-        } else if (match(SyntaxTokenType::NUMBER) || match(SyntaxTokenType::STRING)) {
+        } else if (match(SyntaxTokenType::NUMBER) || match(SyntaxTokenType::STRING) || match(SyntaxTokenType::KW_TRUE) || match(SyntaxTokenType::KW_FALSE)) {
             emit(OpCode::PUSH_VAL, tokens[current - 1].value);
         } else if (check(SyntaxTokenType::IDENTIFIER)) {
             std::string id = advance().lexeme;
@@ -620,20 +690,92 @@ class Compiler {
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_JSON_GET);
             }
-            else if (id == "HTTP_GET$" || id == "HTTP_GET") {
+            else if (id == "JSON_LEN") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_JSON_LEN);
+            }
+            else if (id == "JSON_GET_AT$" || id == "JSON_GET_AT") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_JSON_GET_AT);
+            }
+            else if (id == "HTTP_STATUS") {
+                if (match(SyntaxTokenType::LEFT_PAREN)) match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_HTTP_STATUS);
+            }
+            else if (id == "HTTP_REQUEST$" || id == "HTTP_REQUEST") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_HTTP_REQUEST);
+            }
+            else if (id == "FREEFILE") {
+                if (match(SyntaxTokenType::LEFT_PAREN)) match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_FREEFILE);
+            }
+            else if (id == "LBOUND" || id == "UBOUND") {
+                match(SyntaxTokenType::LEFT_PAREN);
+                if (!check(SyntaxTokenType::IDENTIFIER)) {
+                    reportCompileError(id + " requires array identifier");
+                    return;
+                }
+                std::string arrName = advance().lexeme;
+                int varIdx = getSymbolIndex(arrName);
+                int hasDim = 0;
+                if (match(SyntaxTokenType::COMMA)) {
+                    parseExpression();
+                    hasDim = 1;
+                }
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(id == "LBOUND" ? OpCode::FN_LBOUND : OpCode::FN_UBOUND, static_cast<double>(varIdx), hasDim);
+            }
+            else if (id == "SHELL$" || (id == "SHELL" && check(SyntaxTokenType::LEFT_PAREN))) {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_SHELL);
+            }
+            else if (id == "EXEC$" || (id == "EXEC" && check(SyntaxTokenType::LEFT_PAREN))) {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_EXEC);
+            }
+            else if (id == "ENVIRON$" || (id == "ENVIRON" && check(SyntaxTokenType::LEFT_PAREN))) {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_ENVIRON);
+            }
+            else if (id == "REG_GET$" || (id == "REG_GET" && check(SyntaxTokenType::LEFT_PAREN))) {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_REG_GET);
+            }
+            else if (id == "HTTP_GET$" || (id == "HTTP_GET" && check(SyntaxTokenType::LEFT_PAREN))) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_HTTP_GET);
             }
-            else if (id == "HTTP_POST$" || id == "HTTP_POST") {
+            else if (id == "HTTP_POST$" || (id == "HTTP_POST" && check(SyntaxTokenType::LEFT_PAREN))) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression(); match(SyntaxTokenType::COMMA);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_HTTP_POST);
             }
-            else if (id == "DICT_SET$" || id == "DICT_SET") {
+            else if (id == "DICT_SET$" || (id == "DICT_SET" && check(SyntaxTokenType::LEFT_PAREN))) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression(); match(SyntaxTokenType::COMMA);
                 parseExpression(); match(SyntaxTokenType::COMMA);
@@ -641,65 +783,97 @@ class Compiler {
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_DICT_SET);
             }
-            else if (id == "DICT_GET$" || id == "DICT_GET") {
+            else if (id == "DICT_GET$" || (id == "DICT_GET" && check(SyntaxTokenType::LEFT_PAREN))) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression(); match(SyntaxTokenType::COMMA);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_DICT_GET);
             }
-            else if (id == "DICT_HAS") {
+            else if (id == "DICT_HAS" && check(SyntaxTokenType::LEFT_PAREN)) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression(); match(SyntaxTokenType::COMMA);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_DICT_HAS);
             }
-            else if (id == "DICT_KEYS$" || id == "DICT_KEYS") {
+            else if (id == "DICT_KEYS$" || (id == "DICT_KEYS" && check(SyntaxTokenType::LEFT_PAREN))) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_DICT_KEYS);
             }
-            else if (id == "DB_OPEN") {
+            else if (id == "DB_OPEN" && check(SyntaxTokenType::LEFT_PAREN)) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_DB_OPEN);
             }
-            else if (id == "DB_EXEC") {
+            else if (id == "DB_EXEC" && check(SyntaxTokenType::LEFT_PAREN)) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression(); match(SyntaxTokenType::COMMA);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_DB_EXEC);
             }
-            else if (id == "DB_QUERY$" || id == "DB_QUERY") {
+            else if (id == "DB_QUERY$" || (id == "DB_QUERY" && check(SyntaxTokenType::LEFT_PAREN))) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression(); match(SyntaxTokenType::COMMA);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_DB_QUERY);
             }
-            else if (id == "DB_CLOSE") {
+            else if (id == "DB_CLOSE" && check(SyntaxTokenType::LEFT_PAREN)) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_DB_CLOSE);
             }
-            else if (id == "ZIP_PACK") {
+            else if (id == "ZIP_PACK" && check(SyntaxTokenType::LEFT_PAREN)) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression(); match(SyntaxTokenType::COMMA);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_ZIP_PACK);
             }
-            else if (id == "ZIP_UNPACK") {
+            else if (id == "ZIP_UNPACK" && check(SyntaxTokenType::LEFT_PAREN)) {
                 match(SyntaxTokenType::LEFT_PAREN);
                 parseExpression(); match(SyntaxTokenType::COMMA);
                 parseExpression();
                 match(SyntaxTokenType::RIGHT_PAREN);
                 emit(OpCode::FN_ZIP_UNPACK);
+            }
+            else if (id == "GET_BYTES" && check(SyntaxTokenType::LEFT_PAREN)) {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_GET_BYTES);
+            }
+            else if ((id == "BYTES_TO_HEX$" || id == "BYTES_TO_HEX") && check(SyntaxTokenType::LEFT_PAREN)) {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_BYTES_TO_HEX);
+            }
+            else if (id == "HEX_TO_BYTES" && check(SyntaxTokenType::LEFT_PAREN)) {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_HEX_TO_BYTES);
+            }
+            else if (id == "GET_BYTE" && check(SyntaxTokenType::LEFT_PAREN)) {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression(); match(SyntaxTokenType::COMMA);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_GET_BYTE);
+            }
+            else if (id == "BYTE_LEN" && check(SyntaxTokenType::LEFT_PAREN)) {
+                match(SyntaxTokenType::LEFT_PAREN);
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+                emit(OpCode::FN_BYTE_LEN);
             }
             else if (id == "STRING$") {
                 match(SyntaxTokenType::LEFT_PAREN);
@@ -735,7 +909,25 @@ class Compiler {
             else {
                 int dims = 0;
                 if (parseArraySubscripts(dims)) {
-                    emit(OpCode::LOAD_ARRAY, getSymbolIndex(id), dims);
+                    if (match(SyntaxTokenType::DOT)) {
+                        if (!check(SyntaxTokenType::IDENTIFIER)) {
+                            reportCompileError("Expected field name after '.' in array element.");
+                            return;
+                        }
+                        std::string fieldName = advance().lexeme;
+                        std::transform(fieldName.begin(), fieldName.end(), fieldName.begin(), ::toupper);
+                        emit(OpCode::LOAD_ARRAY_FIELD, static_cast<double>(getSymbolIndex(id)), dims, { getSymbolIndex(fieldName) });
+                    } else {
+                        emit(OpCode::LOAD_ARRAY, getSymbolIndex(id), dims);
+                    }
+                } else if (match(SyntaxTokenType::DOT)) {
+                    if (!check(SyntaxTokenType::IDENTIFIER)) {
+                        reportCompileError("Expected field name after '.'.");
+                        return;
+                    }
+                    std::string fieldName = advance().lexeme;
+                    std::transform(fieldName.begin(), fieldName.end(), fieldName.begin(), ::toupper);
+                    emit(OpCode::LOAD_FIELD, static_cast<double>(getSymbolIndex(id)), getSymbolIndex(fieldName));
                 } else {
                     emit(OpCode::LOAD_VAR, getSymbolIndex(id));
                 }
@@ -823,7 +1015,7 @@ class Compiler {
 
     void parseStatement() {
         if (check(SyntaxTokenType::NUMBER)) {
-            double rawLine = std::get<double>(advance().value);
+            double rawLine = asDouble(advance().value);
             int lineNum = checkedIntValue(rawLine, "Line number", 0, std::numeric_limits<int>::max(), -1);
             if (lineNum >= 0) {
                 lineNumberToIpMap[lineNum] = code.size();
@@ -888,7 +1080,7 @@ class Compiler {
                 reportCompileError("OPTION BASE requires numeric value 0 or 1.");
                 return;
             }
-            int base = checkedIntValue(std::get<double>(advance().value), "OPTION BASE", 0, 1, -1);
+            int base = checkedIntValue(asDouble(advance().value), "OPTION BASE", 0, 1, -1);
             if (base != 0 && base != 1) {
                 reportCompileError("OPTION BASE only supports 0 or 1.");
                 return;
@@ -922,8 +1114,9 @@ class Compiler {
                     if (m == "OUTPUT") mode = 1;
                     else if (m == "APPEND") mode = 2;
                     else if (m == "RANDOM") mode = 3;
+                    else if (m == "BINARY") mode = 4;
                     else {
-                        reportCompileError("OPEN mode must be INPUT, OUTPUT, APPEND, or RANDOM.");
+                        reportCompileError("OPEN mode must be INPUT, OUTPUT, APPEND, RANDOM, or BINARY.");
                         return;
                     }
                 } else {
@@ -932,8 +1125,8 @@ class Compiler {
                 }
             }
 
-            if (check(SyntaxTokenType::IDENTIFIER) && peek().lexeme == "AS") {
-                advance();
+            if (match(SyntaxTokenType::KW_AS) || matchIdentifierLexeme("AS")) {
+                // optional AS consumed
             }
             parseExpression();
 
@@ -1229,6 +1422,9 @@ class Compiler {
             whileStack.pop_back();
             emit(OpCode::JUMP, 0.0, static_cast<int>(loop.conditionIp));
             code[loop.jumpIfFalseIp].targetIp = static_cast<int>(code.size());
+            for (size_t ej : loop.exitJumps) {
+                code[ej].targetIp = static_cast<int>(code.size());
+            }
         }
         else if (match(SyntaxTokenType::EXIT)) {
             if (match(SyntaxTokenType::FOR)) {
@@ -1246,12 +1442,20 @@ class Compiler {
                 size_t j = code.size();
                 emit(OpCode::JUMP, 0.0, -1);
                 doStack.back().exitJumps.push_back(j);
+            } else if (match(SyntaxTokenType::WHILE)) {
+                if (whileStack.empty()) {
+                    reportCompileError("EXIT WHILE outside of matching WHILE loop.");
+                    return;
+                }
+                size_t j = code.size();
+                emit(OpCode::JUMP, 0.0, -1);
+                whileStack.back().exitJumps.push_back(j);
             } else if (match(SyntaxTokenType::SUB)) {
                 emit(OpCode::RETURN);
             } else if (match(SyntaxTokenType::FUNCTION)) {
                 emit(OpCode::RETURN);
             } else {
-                reportCompileError("Expected FOR, DO, SUB, or FUNCTION after EXIT.");
+                reportCompileError("Expected FOR, DO, WHILE, SUB, or FUNCTION after EXIT.");
                 return;
             }
         }
@@ -1321,7 +1525,7 @@ class Compiler {
             int fieldCount = 0;
             while (!check(SyntaxTokenType::NEWLINE) && !check(SyntaxTokenType::COLON) && !check(SyntaxTokenType::ELSE) && !check(SyntaxTokenType::END_OF_FILE)) {
                 parseExpression();
-                if (!(matchIdentifierLexeme("AS") || (check(SyntaxTokenType::IDENTIFIER) && peek().lexeme == "AS" && (advance(), true)))) {
+                if (!match(SyntaxTokenType::KW_AS) && !matchIdentifierLexeme("AS")) {
                     reportCompileError("FIELD entry must be '<length> AS <string-variable>'.");
                     return;
                 }
@@ -1406,14 +1610,116 @@ class Compiler {
             }
             if (!trailingSeparator) emit(OpCode::PRINT_NEWLINE);
         } 
-        else if (match(SyntaxTokenType::DIM)) {
-            if (check(SyntaxTokenType::IDENTIFIER)) {
-                std::string arrayName = advance().lexeme;
-                int dims = 0;
-                if (parseArraySubscripts(dims)) {
-                    emit(OpCode::DIM_ARRAY, getSymbolIndex(arrayName), dims);
-                }
+        else if (match(SyntaxTokenType::KW_TYPE)) {
+            if (!check(SyntaxTokenType::IDENTIFIER)) {
+                reportCompileError("TYPE requires an identifier for the type name.");
+                return;
             }
+            std::string typeName = advance().lexeme;
+            std::string upperTypeName = typeName;
+            std::transform(upperTypeName.begin(), upperTypeName.end(), upperTypeName.begin(), ::toupper);
+
+            emit(OpCode::DEF_TYPE, upperTypeName, getSymbolIndex(upperTypeName));
+
+            while (!isAtEnd()) {
+                while (match(SyntaxTokenType::NEWLINE) || match(SyntaxTokenType::COLON));
+                if (isAtEnd()) break;
+                if (check(SyntaxTokenType::NUMBER)) {
+                    double rawLine = asDouble(advance().value);
+                    int lineNum = checkedIntValue(rawLine, "Line number", 0, std::numeric_limits<int>::max(), -1);
+                    if (lineNum >= 0) lineNumberToIpMap[lineNum] = code.size();
+                }
+                while (match(SyntaxTokenType::NEWLINE) || match(SyntaxTokenType::COLON));
+                if (isAtEnd()) break;
+                if (match(SyntaxTokenType::END)) {
+                    if (!match(SyntaxTokenType::KW_TYPE)) {
+                        reportCompileError("Expected END TYPE to close TYPE " + typeName);
+                        return;
+                    }
+                    break;
+                }
+                if (!check(SyntaxTokenType::IDENTIFIER)) {
+                    reportCompileError("Expected field name or END TYPE in TYPE " + typeName);
+                    return;
+                }
+                std::string fieldName = advance().lexeme;
+                std::string upperFieldName = fieldName;
+                std::transform(upperFieldName.begin(), upperFieldName.end(), upperFieldName.begin(), ::toupper);
+
+                std::string fieldType = "DOUBLE";
+                if (match(SyntaxTokenType::KW_AS) || matchIdentifierLexeme("AS")) {
+                    if (check(SyntaxTokenType::IDENTIFIER)) {
+                        fieldType = advance().lexeme;
+                        std::transform(fieldType.begin(), fieldType.end(), fieldType.begin(), ::toupper);
+                        if (match(SyntaxTokenType::STAR)) {
+                            if (check(SyntaxTokenType::NUMBER)) advance();
+                        }
+                    }
+                }
+
+                Value defaultVal = 0.0;
+                if (fieldType == "STRING" || fieldType == "STR") defaultVal = std::string("");
+                else if (fieldType == "INTEGER" || fieldType == "INT" || fieldType == "LONG" || fieldType == "INT64") defaultVal = static_cast<int64_t>(0);
+                else if (fieldType == "BOOLEAN" || fieldType == "BOOL") defaultVal = false;
+                else if (fieldType == "BYTEBUFFER" || fieldType == "BINARY") defaultVal = ByteBuffer{};
+
+                userTypes[upperTypeName].fields.push_back({upperFieldName, defaultVal});
+                emit(OpCode::DEF_TYPE_FIELD, defaultVal, getSymbolIndex(upperFieldName));
+            }
+            emit(OpCode::END_DEF_TYPE, upperTypeName);
+        }
+        else if (match(SyntaxTokenType::DIM)) {
+            do {
+                if (!check(SyntaxTokenType::IDENTIFIER)) {
+                    reportCompileError("DIM requires variable or array identifier.");
+                    return;
+                }
+                std::string name = advance().lexeme;
+                int dims = 0;
+                bool isArray = parseArraySubscripts(dims);
+
+                std::string typeName = "";
+                if (match(SyntaxTokenType::KW_AS) || matchIdentifierLexeme("AS")) {
+                    if (check(SyntaxTokenType::IDENTIFIER)) {
+                        typeName = advance().lexeme;
+                        std::transform(typeName.begin(), typeName.end(), typeName.begin(), ::toupper);
+                        if (match(SyntaxTokenType::STAR)) {
+                            if (check(SyntaxTokenType::NUMBER)) advance();
+                        }
+                    } else {
+                        reportCompileError("Expected type name after AS in DIM.");
+                        return;
+                    }
+                }
+
+                if (isArray) {
+                    emit(OpCode::DIM_ARRAY, getSymbolIndex(name), dims);
+                    if (!typeName.empty() && userTypes.count(typeName)) {
+                        emit(OpCode::INIT_UDT_ARRAY, static_cast<double>(getSymbolIndex(name)), getSymbolIndex(typeName));
+                    }
+                } else {
+                    if (!typeName.empty()) {
+                        if (userTypes.count(typeName)) {
+                            emit(OpCode::INIT_UDT, static_cast<double>(getSymbolIndex(name)), getSymbolIndex(typeName));
+                        } else if (typeName == "INTEGER" || typeName == "INT" || typeName == "LONG" || typeName == "INT64") {
+                            emit(OpCode::PUSH_VAL, static_cast<int64_t>(0));
+                            emit(OpCode::STORE_VAR, getSymbolIndex(name));
+                        } else if (typeName == "SINGLE" || typeName == "DOUBLE" || typeName == "FLOAT" || typeName == "NUMBER") {
+                            emit(OpCode::PUSH_VAL, 0.0);
+                            emit(OpCode::STORE_VAR, getSymbolIndex(name));
+                        } else if (typeName == "STRING" || typeName == "STR") {
+                            emit(OpCode::PUSH_VAL, std::string(""));
+                            emit(OpCode::STORE_VAR, getSymbolIndex(name));
+                        } else if (typeName == "BOOLEAN" || typeName == "BOOL") {
+                            emit(OpCode::PUSH_VAL, false);
+                            emit(OpCode::STORE_VAR, getSymbolIndex(name));
+                        } else if (typeName == "BYTEBUFFER" || typeName == "BINARY") {
+                            emit(OpCode::PUSH_VAL, ByteBuffer{});
+                            emit(OpCode::STORE_VAR, getSymbolIndex(name));
+                        }
+                    }
+                }
+            } while (match(SyntaxTokenType::COMMA));
         }
         else if (match(SyntaxTokenType::DATA)) {
             while (!check(SyntaxTokenType::NEWLINE) && !check(SyntaxTokenType::COLON) && !check(SyntaxTokenType::ELSE) && !check(SyntaxTokenType::END_OF_FILE)) {
@@ -1468,8 +1774,13 @@ class Compiler {
             if (match(SyntaxTokenType::LEFT_PAREN)) {
                 if (!check(SyntaxTokenType::RIGHT_PAREN)) {
                     do {
-                        if (check(SyntaxTokenType::IDENTIFIER)) params.push_back(advance().lexeme);
-                        else reportCompileError("Expected parameter name in SUB " + subName);
+                        if (check(SyntaxTokenType::IDENTIFIER)) {
+                            std::string pName = advance().lexeme;
+                            if (match(SyntaxTokenType::KW_AS) || matchIdentifierLexeme("AS")) {
+                                if (check(SyntaxTokenType::IDENTIFIER)) advance();
+                            }
+                            params.push_back(pName);
+                        } else reportCompileError("Expected parameter name in SUB " + subName);
                     } while (match(SyntaxTokenType::COMMA));
                 }
                 match(SyntaxTokenType::RIGHT_PAREN);
@@ -1478,6 +1789,14 @@ class Compiler {
             emit(OpCode::JUMP, 0.0, -1);
             labelToIpMap[subName] = code.size();
             userSubroutines[subName] = {subName, params, false};
+
+            size_t enterProcIp = code.size();
+            emit(OpCode::ENTER_PROC);
+
+            insideProcedure = true;
+            currentProcedureLocals.clear();
+            for (const auto& p : params) currentProcedureLocals.insert(p);
+
             for (int i = static_cast<int>(params.size()) - 1; i >= 0; --i) {
                 emit(OpCode::STORE_VAR, getSymbolIndex(params[i]));
             }
@@ -1497,6 +1816,10 @@ class Compiler {
                 parseStatement();
             }
             emit(OpCode::RETURN);
+            insideProcedure = false;
+            for (const auto& l : currentProcedureLocals) {
+                code[enterProcIp].targets.push_back(getSymbolIndex(l));
+            }
             code[jumpOverIp].targetIp = static_cast<int>(code.size());
         }
         else if (match(SyntaxTokenType::FUNCTION)) {
@@ -1509,16 +1832,33 @@ class Compiler {
             if (match(SyntaxTokenType::LEFT_PAREN)) {
                 if (!check(SyntaxTokenType::RIGHT_PAREN)) {
                     do {
-                        if (check(SyntaxTokenType::IDENTIFIER)) params.push_back(advance().lexeme);
-                        else reportCompileError("Expected parameter name in FUNCTION " + funcName);
+                        if (check(SyntaxTokenType::IDENTIFIER)) {
+                            std::string pName = advance().lexeme;
+                            if (match(SyntaxTokenType::KW_AS) || matchIdentifierLexeme("AS")) {
+                                if (check(SyntaxTokenType::IDENTIFIER)) advance();
+                            }
+                            params.push_back(pName);
+                        } else reportCompileError("Expected parameter name in FUNCTION " + funcName);
                     } while (match(SyntaxTokenType::COMMA));
                 }
                 match(SyntaxTokenType::RIGHT_PAREN);
+            }
+            if (match(SyntaxTokenType::KW_AS) || matchIdentifierLexeme("AS")) {
+                if (check(SyntaxTokenType::IDENTIFIER)) advance();
             }
             size_t jumpOverIp = code.size();
             emit(OpCode::JUMP, 0.0, -1);
             labelToIpMap[funcName] = code.size();
             userSubroutines[funcName] = {funcName, params, true};
+
+            size_t enterProcIp = code.size();
+            emit(OpCode::ENTER_PROC);
+
+            insideProcedure = true;
+            currentProcedureLocals.clear();
+            currentProcedureLocals.insert(funcName);
+            for (const auto& p : params) currentProcedureLocals.insert(p);
+
             for (int i = static_cast<int>(params.size()) - 1; i >= 0; --i) {
                 emit(OpCode::STORE_VAR, getSymbolIndex(params[i]));
             }
@@ -1539,6 +1879,10 @@ class Compiler {
             }
             emit(OpCode::LOAD_VAR, getSymbolIndex(funcName));
             emit(OpCode::RETURN);
+            insideProcedure = false;
+            for (const auto& l : currentProcedureLocals) {
+                code[enterProcIp].targets.push_back(getSymbolIndex(l));
+            }
             code[jumpOverIp].targetIp = static_cast<int>(code.size());
         }
         else if (match(SyntaxTokenType::CALL)) {
@@ -1572,6 +1916,169 @@ class Compiler {
             pendingLabelCalls.push_back({code.size(), subName});
             emit(OpCode::CALL, 0.0, -1);
         }
+        else if (match(SyntaxTokenType::KW_CONST)) {
+            if (!check(SyntaxTokenType::IDENTIFIER)) {
+                reportCompileError("CONST requires an identifier.");
+                return;
+            }
+            std::string cname = advance().lexeme;
+            if (!match(SyntaxTokenType::EQUAL)) {
+                reportCompileError("Expected '=' in CONST declaration.");
+                return;
+            }
+            parseExpression();
+            int varIdx = getSymbolIndex(cname);
+            emit(OpCode::STORE_VAR, static_cast<double>(varIdx));
+            constVariables.insert(cname);
+        }
+        else if (match(SyntaxTokenType::REDIM)) {
+            bool preserve = match(SyntaxTokenType::PRESERVE);
+            if (!check(SyntaxTokenType::IDENTIFIER)) {
+                reportCompileError("REDIM requires an array name.");
+                return;
+            }
+            std::string arrName = advance().lexeme;
+            int varIdx = getSymbolIndex(arrName);
+            if (!match(SyntaxTokenType::LEFT_PAREN)) {
+                reportCompileError("Expected '(' after array name in REDIM.");
+                return;
+            }
+            int dims = 0;
+            do {
+                parseExpression();
+                dims++;
+            } while (match(SyntaxTokenType::COMMA));
+            if (!match(SyntaxTokenType::RIGHT_PAREN)) {
+                reportCompileError("Expected ')' in REDIM.");
+                return;
+            }
+            Instruction inst;
+            inst.op = OpCode::REDIM_ARRAY;
+            inst.operand = static_cast<double>(varIdx);
+            inst.targetIp = dims;
+            inst.targets.push_back(preserve ? 1 : 0);
+            code.push_back(inst);
+        }
+        else if (match(SyntaxTokenType::SELECT)) {
+            if (!match(SyntaxTokenType::CASE)) {
+                reportCompileError("Expected CASE after SELECT.");
+                return;
+            }
+            parseExpression();
+            std::string selTemp = "__SELECT_TEMP_" + std::to_string(selectStack.size());
+            int tempIdx = getSymbolIndex(selTemp);
+            emit(OpCode::STORE_VAR, static_cast<double>(tempIdx));
+            selectStack.push_back({tempIdx, {}, 0, false});
+        }
+        else if (match(SyntaxTokenType::CASE)) {
+            if (selectStack.empty()) {
+                reportCompileError("CASE without SELECT CASE.");
+                return;
+            }
+            if (selectStack.back().hasCase) {
+                selectStack.back().endSelectJumps.push_back(code.size());
+                emit(OpCode::JUMP, 0.0, -1);
+                if (selectStack.back().prevCaseJumpIp != 0) {
+                    code[selectStack.back().prevCaseJumpIp].targetIp = static_cast<int>(code.size());
+                }
+            }
+            selectStack.back().hasCase = true;
+            if (match(SyntaxTokenType::ELSE)) {
+                selectStack.back().prevCaseJumpIp = 0;
+            } else {
+                int tempIdx = selectStack.back().testVarIdx;
+                int exprCount = 0;
+                do {
+                    if (checkIdentifierLexeme("IS")) {
+                        advance();
+                        OpCode cmpOp = OpCode::CMP_EQ;
+                        if (match(SyntaxTokenType::LESS_EQUAL)) cmpOp = OpCode::CMP_LE;
+                        else if (match(SyntaxTokenType::GREATER_EQUAL)) cmpOp = OpCode::CMP_GE;
+                        else if (match(SyntaxTokenType::NOT_EQUAL)) cmpOp = OpCode::CMP_NE;
+                        else if (match(SyntaxTokenType::LESS)) cmpOp = OpCode::CMP_LT;
+                        else if (match(SyntaxTokenType::GREATER)) cmpOp = OpCode::CMP_GT;
+                        else if (match(SyntaxTokenType::EQUAL)) cmpOp = OpCode::CMP_EQ;
+                        emit(OpCode::LOAD_VAR, static_cast<double>(tempIdx));
+                        parseExpression();
+                        emit(cmpOp);
+                    } else {
+                        emit(OpCode::LOAD_VAR, static_cast<double>(tempIdx));
+                        parseExpression();
+                        if (match(SyntaxTokenType::TO)) {
+                            emit(OpCode::CMP_GE);
+                            emit(OpCode::LOAD_VAR, static_cast<double>(tempIdx));
+                            parseExpression();
+                            emit(OpCode::CMP_LE);
+                            emit(OpCode::LOGICAL_AND);
+                        } else {
+                            emit(OpCode::CMP_EQ);
+                        }
+                    }
+                    if (exprCount > 0) {
+                        emit(OpCode::LOGICAL_OR);
+                    }
+                    exprCount++;
+                } while (match(SyntaxTokenType::COMMA));
+                selectStack.back().prevCaseJumpIp = code.size();
+                emit(OpCode::JUMP_IF_FALSE, 0.0, -1);
+            }
+        }
+        else if (check(SyntaxTokenType::IDENTIFIER) && peek().lexeme == "MID$" && peek(1).type == SyntaxTokenType::LEFT_PAREN) {
+            advance();
+            advance();
+            if (!check(SyntaxTokenType::IDENTIFIER)) {
+                reportCompileError("MID$ requires (var$, start [, len])");
+                return;
+            }
+            std::string varName = advance().lexeme;
+            int varIdx = getSymbolIndex(varName);
+            if (!match(SyntaxTokenType::COMMA)) {
+                reportCompileError("Expected ',' after variable in MID$");
+                return;
+            }
+            parseExpression();
+            bool hasLen = false;
+            if (match(SyntaxTokenType::COMMA)) {
+                parseExpression();
+                hasLen = true;
+            }
+            if (!match(SyntaxTokenType::RIGHT_PAREN) || !match(SyntaxTokenType::EQUAL)) {
+                reportCompileError("Expected ')=replacement' in MID$ statement");
+                return;
+            }
+            parseExpression();
+            emit(OpCode::CMD_MID_ASSIGN, hasLen ? 1.0 : 0.0, varIdx);
+        }
+        else if (check(SyntaxTokenType::IDENTIFIER) && (peek().lexeme == "SHELL" || peek().lexeme == "EXEC") && peek(1).type != SyntaxTokenType::EQUAL) {
+            advance();
+            if (match(SyntaxTokenType::LEFT_PAREN)) {
+                parseExpression();
+                match(SyntaxTokenType::RIGHT_PAREN);
+            } else {
+                parseExpression();
+            }
+            emit(OpCode::CMD_SHELL);
+        }
+        else if (check(SyntaxTokenType::IDENTIFIER) && peek().lexeme == "SETENV") {
+            advance();
+            parseExpression();
+            if (!match(SyntaxTokenType::COMMA)) {
+                reportCompileError("SETENV requires name$, val$");
+                return;
+            }
+            parseExpression();
+            emit(OpCode::CMD_SETENV);
+        }
+        else if (check(SyntaxTokenType::IDENTIFIER) && peek().lexeme == "PUT_BYTES") {
+            advance();
+            parseExpression();
+            if (!match(SyntaxTokenType::COMMA)) {
+                reportCompileError("PUT_BYTES requires channel, buffer");
+                return;
+            }
+            parseExpression();
+            emit(OpCode::CMD_PUT_BYTES);
+        }
         else if (match(SyntaxTokenType::LET) || check(SyntaxTokenType::IDENTIFIER)) {
             bool hadLet = false;
             if (check(SyntaxTokenType::LET)) {
@@ -1587,17 +2094,47 @@ class Compiler {
 
             int dims = 0;
             if (parseArraySubscripts(dims)) {
-                if (match(SyntaxTokenType::EQUAL)) {
+                if (match(SyntaxTokenType::DOT)) {
+                    if (!check(SyntaxTokenType::IDENTIFIER)) {
+                        reportCompileError("Expected field name after '.' in array assignment.");
+                        return;
+                    }
+                    std::string fieldName = advance().lexeme;
+                    std::transform(fieldName.begin(), fieldName.end(), fieldName.begin(), ::toupper);
+                    if (!match(SyntaxTokenType::EQUAL)) {
+                        reportCompileError("Expected '=' in field assignment.");
+                        return;
+                    }
+                    parseExpression();
+                    emit(OpCode::STORE_ARRAY_FIELD, static_cast<double>(getSymbolIndex(varName)), dims, { getSymbolIndex(fieldName) });
+                } else if (match(SyntaxTokenType::EQUAL)) {
                     parseExpression();
                     emit(OpCode::STORE_ARRAY, getSymbolIndex(varName), dims);
                 } else {
                     reportCompileError("Expected '=' after array element reference for variable '" + varName + "'.");
                 }
+            } else if (match(SyntaxTokenType::DOT)) {
+                if (!check(SyntaxTokenType::IDENTIFIER)) {
+                    reportCompileError("Expected field name after '.' in field assignment.");
+                    return;
+                }
+                std::string fieldName = advance().lexeme;
+                std::transform(fieldName.begin(), fieldName.end(), fieldName.begin(), ::toupper);
+                if (!match(SyntaxTokenType::EQUAL)) {
+                    reportCompileError("Expected '=' in field assignment.");
+                    return;
+                }
+                parseExpression();
+                emit(OpCode::STORE_FIELD, static_cast<double>(getSymbolIndex(varName)), getSymbolIndex(fieldName));
             } else if (match(SyntaxTokenType::EQUAL)) {
+                if (constVariables.count(varName)) {
+                    reportCompileError("Cannot assign to CONST '" + varName + "'.");
+                    return;
+                }
                 parseExpression();
                 emit(OpCode::STORE_VAR, getSymbolIndex(varName));
             } else {
-                reportCompileError("Expected '=' or '(' after variable name '" + varName + "'.");
+                reportCompileError("Expected '=', '.', or '(' after variable name '" + varName + "'.");
             }
         } 
         else if (match(SyntaxTokenType::INPUT)) {
@@ -1719,7 +2256,29 @@ class Compiler {
         }
         else if (match(SyntaxTokenType::RETURN)) emit(OpCode::RETURN);
         else if (match(SyntaxTokenType::FOR)) {
-            if (check(SyntaxTokenType::IDENTIFIER)) {
+            if (match(SyntaxTokenType::KW_EACH) || matchIdentifierLexeme("EACH")) {
+                if (!check(SyntaxTokenType::IDENTIFIER)) {
+                    reportCompileError("FOR EACH requires a variable name.");
+                    return;
+                }
+                std::string varName = advance().lexeme;
+                if (!match(SyntaxTokenType::KW_IN) && !matchIdentifierLexeme("IN")) {
+                    reportCompileError("Expected IN after variable name in FOR EACH.");
+                    return;
+                }
+                parseExpression(); // collection expression
+
+                size_t forInitIp = code.size();
+                emit(OpCode::FOR_EACH_INIT, getSymbolIndex(varName), -1);
+                size_t loopStartIp = code.size();
+
+                CompileTimeForLoop loop;
+                loop.varName = varName;
+                loop.loopStartIp = loopStartIp;
+                loop.forInitIp = forInitIp;
+                loop.isForEach = true;
+                forStack.push_back(loop);
+            } else if (check(SyntaxTokenType::IDENTIFIER)) {
                 std::string varName = advance().lexeme;
                 if (match(SyntaxTokenType::EQUAL)) {
                     parseExpression();
@@ -1737,7 +2296,12 @@ class Compiler {
                         emit(OpCode::FOR_INIT, getSymbolIndex(varName), -1);
                         size_t loopStartIp = code.size();
 
-                        forStack.push_back({varName, loopStartIp, forInitIp});
+                        CompileTimeForLoop loop;
+                        loop.varName = varName;
+                        loop.loopStartIp = loopStartIp;
+                        loop.forInitIp = forInitIp;
+                        loop.isForEach = false;
+                        forStack.push_back(loop);
                     }
                 }
             }
@@ -1752,7 +2316,11 @@ class Compiler {
                 auto loop = forStack.back();
                 forStack.pop_back();
 
-                emit(OpCode::FOR_NEXT, getSymbolIndex(loop.varName), static_cast<int>(loop.loopStartIp));
+                if (loop.isForEach) {
+                    emit(OpCode::FOR_EACH_NEXT, getSymbolIndex(loop.varName), static_cast<int>(loop.loopStartIp));
+                } else {
+                    emit(OpCode::FOR_NEXT, getSymbolIndex(loop.varName), static_cast<int>(loop.loopStartIp));
+                }
                 code[loop.forInitIp].targetIp = static_cast<int>(code.size());
                 for (size_t exitIp : loop.exitJumps) {
                     code[exitIp].targetIp = static_cast<int>(code.size());
@@ -1765,7 +2333,11 @@ class Compiler {
                     CompileTimeForLoop matchedLoop = loop;
                     forStack.pop_back();
 
-                    emit(OpCode::FOR_NEXT, getSymbolIndex(varName), static_cast<int>(matchedLoop.loopStartIp));
+                    if (matchedLoop.isForEach) {
+                        emit(OpCode::FOR_EACH_NEXT, getSymbolIndex(varName), static_cast<int>(matchedLoop.loopStartIp));
+                    } else {
+                        emit(OpCode::FOR_NEXT, getSymbolIndex(varName), static_cast<int>(matchedLoop.loopStartIp));
+                    }
                     code[matchedLoop.forInitIp].targetIp = static_cast<int>(code.size());
                     for (size_t exitIp : matchedLoop.exitJumps) {
                         code[exitIp].targetIp = static_cast<int>(code.size());
@@ -1840,6 +2412,18 @@ class Compiler {
         else if (match(SyntaxTokenType::END)) {
             if (match(SyntaxTokenType::SUB) || match(SyntaxTokenType::FUNCTION)) {
                 // Ignore stray END SUB or END FUNCTION
+            } else if (match(SyntaxTokenType::SELECT)) {
+                if (selectStack.empty()) {
+                    reportCompileError("END SELECT without SELECT CASE.");
+                    return;
+                }
+                if (selectStack.back().prevCaseJumpIp != 0) {
+                    code[selectStack.back().prevCaseJumpIp].targetIp = static_cast<int>(code.size());
+                }
+                for (size_t ej : selectStack.back().endSelectJumps) {
+                    code[ej].targetIp = static_cast<int>(code.size());
+                }
+                selectStack.pop_back();
             } else {
                 emit(OpCode::HALT);
             }
@@ -1863,6 +2447,10 @@ public:
                 userSubroutines[tokens[i+1].lexeme] = {tokens[i+1].lexeme, {}, false};
             } else if (tokens[i].type == SyntaxTokenType::FUNCTION && i + 1 < tokens.size() && tokens[i+1].type == SyntaxTokenType::IDENTIFIER) {
                 userSubroutines[tokens[i+1].lexeme] = {tokens[i+1].lexeme, {}, true};
+            } else if (tokens[i].type == SyntaxTokenType::KW_TYPE && i + 1 < tokens.size() && tokens[i+1].type == SyntaxTokenType::IDENTIFIER) {
+                std::string tName = tokens[i+1].lexeme;
+                std::transform(tName.begin(), tName.end(), tName.begin(), ::toupper);
+                userTypes[tName] = {tName, {}};
             }
         }
         while (!isAtEnd()) {
@@ -2088,6 +2676,39 @@ void dumpBytecode(const std::vector<Instruction>& code, const std::vector<Value>
             case OpCode::FN_TIME: std::cout << "FN_TIME"; break;
             case OpCode::FN_ERRSTR: std::cout << "FN_ERRSTR"; break;
             case OpCode::RAISE_ERROR: std::cout << "RAISE_ERROR"; break;
+            case OpCode::ENTER_PROC: std::cout << "ENTER_PROC locals=" << inst.targets.size(); break;
+            case OpCode::REDIM_ARRAY: std::cout << "REDIM_ARRAY " << getSym(inst.operand) << " dims=" << inst.targetIp; break;
+            case OpCode::CMD_MID_ASSIGN: std::cout << "CMD_MID_ASSIGN " << getSym(static_cast<double>(inst.targetIp)); break;
+            case OpCode::FN_LBOUND: std::cout << "FN_LBOUND"; break;
+            case OpCode::FN_UBOUND: std::cout << "FN_UBOUND"; break;
+            case OpCode::FN_FREEFILE: std::cout << "FN_FREEFILE"; break;
+            case OpCode::CMD_SHELL: std::cout << "CMD_SHELL"; break;
+            case OpCode::FN_SHELL: std::cout << "FN_SHELL"; break;
+            case OpCode::FN_EXEC: std::cout << "FN_EXEC"; break;
+            case OpCode::FN_ENVIRON: std::cout << "FN_ENVIRON"; break;
+            case OpCode::CMD_SETENV: std::cout << "CMD_SETENV"; break;
+            case OpCode::FN_REG_GET: std::cout << "FN_REG_GET"; break;
+            case OpCode::FN_JSON_LEN: std::cout << "FN_JSON_LEN"; break;
+            case OpCode::FN_JSON_GET_AT: std::cout << "FN_JSON_GET_AT"; break;
+            case OpCode::FN_HTTP_STATUS: std::cout << "FN_HTTP_STATUS"; break;
+            case OpCode::FN_HTTP_REQUEST: std::cout << "FN_HTTP_REQUEST"; break;
+            case OpCode::FN_GET_BYTES: std::cout << "FN_GET_BYTES"; break;
+            case OpCode::CMD_PUT_BYTES: std::cout << "CMD_PUT_BYTES"; break;
+            case OpCode::FN_BYTES_TO_HEX: std::cout << "FN_BYTES_TO_HEX"; break;
+            case OpCode::FN_HEX_TO_BYTES: std::cout << "FN_HEX_TO_BYTES"; break;
+            case OpCode::FN_GET_BYTE: std::cout << "FN_GET_BYTE"; break;
+            case OpCode::FN_BYTE_LEN: std::cout << "FN_BYTE_LEN"; break;
+            case OpCode::DEF_TYPE: std::cout << "DEF_TYPE " << valueToString(inst.operand); break;
+            case OpCode::DEF_TYPE_FIELD: std::cout << "DEF_TYPE_FIELD " << getSym(inst.targetIp); break;
+            case OpCode::END_DEF_TYPE: std::cout << "END_DEF_TYPE"; break;
+            case OpCode::INIT_UDT: std::cout << "INIT_UDT " << getSym(inst.operand) << " AS " << getSym(inst.targetIp); break;
+            case OpCode::INIT_UDT_ARRAY: std::cout << "INIT_UDT_ARRAY " << getSym(inst.operand) << " AS " << getSym(inst.targetIp); break;
+            case OpCode::LOAD_FIELD: std::cout << "LOAD_FIELD " << getSym(inst.operand) << "." << getSym(inst.targetIp); break;
+            case OpCode::STORE_FIELD: std::cout << "STORE_FIELD " << getSym(inst.operand) << "." << getSym(inst.targetIp); break;
+            case OpCode::LOAD_ARRAY_FIELD: std::cout << "LOAD_ARRAY_FIELD " << getSym(inst.operand) << "(" << inst.targetIp << "D)." << (!inst.targets.empty() ? getSym(inst.targets[0]) : ""); break;
+            case OpCode::STORE_ARRAY_FIELD: std::cout << "STORE_ARRAY_FIELD " << getSym(inst.operand) << "(" << inst.targetIp << "D)." << (!inst.targets.empty() ? getSym(inst.targets[0]) : ""); break;
+            case OpCode::FOR_EACH_INIT: std::cout << "FOR_EACH_INIT " << getSym(inst.operand) << " (Exit -> " << inst.targetIp << ")"; break;
+            case OpCode::FOR_EACH_NEXT: std::cout << "FOR_EACH_NEXT " << getSym(inst.operand) << " (Loop -> " << inst.targetIp << ")"; break;
             case OpCode::SHOW_HELP: std::cout << "SHOW_HELP"; break;
             case OpCode::SHOW_VERSION: std::cout << "SHOW_VERSION"; break;
             case OpCode::HALT: std::cout << "HALT"; break;
@@ -2128,6 +2749,7 @@ struct BasicFileHandle {
     bool forInput = false;
     bool forOutput = false;
     bool forRandom = false;
+    bool forBinary = false;
     int recordLen = 128;
     long long currentRecord = 1;
     struct FieldBinding {
@@ -2324,35 +2946,14 @@ static std::string dictKeys(const std::string& json) {
     return out;
 }
 
-#ifdef _WIN32
-static std::string httpGet(const std::string& url) {
-    HINTERNET hInternet = InternetOpenA("CrossBASIC/4.3", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
-    if (!hInternet) return "";
-    DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE;
-    if (url.rfind("https://", 0) == 0) {
-        flags |= INTERNET_FLAG_SECURE | INTERNET_FLAG_IGNORE_CERT_CN_INVALID | INTERNET_FLAG_IGNORE_CERT_DATE_INVALID;
-    }
-    HINTERNET hUrl = InternetOpenUrlA(hInternet, url.c_str(), NULL, 0, flags, 0);
-    if (!hUrl) {
-        InternetCloseHandle(hInternet);
-        return "";
-    }
-    std::string result;
-    char buffer[4096];
-    DWORD bytesRead = 0;
-    while (InternetReadFile(hUrl, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0) {
-        result.append(buffer, bytesRead);
-    }
-    InternetCloseHandle(hUrl);
-    InternetCloseHandle(hInternet);
-    return result;
-}
+static int g_lastHttpStatus = 0;
 
-static std::string httpPost(const std::string& url, const std::string& postData) {
+static std::string httpRequest(const std::string& method, const std::string& url, const std::string& headers, const std::string& postData) {
+    g_lastHttpStatus = 0;
     URL_COMPONENTSA urlComp = {0};
     urlComp.dwStructSize = sizeof(urlComp);
-    char hostName[512] = {0};
-    char urlPath[2048] = {0};
+    char hostName[1024] = {0};
+    char urlPath[8192] = {0};
     urlComp.lpszHostName = hostName;
     urlComp.dwHostNameLength = sizeof(hostName);
     urlComp.lpszUrlPath = urlPath;
@@ -2360,57 +2961,174 @@ static std::string httpPost(const std::string& url, const std::string& postData)
     if (!InternetCrackUrlA(url.c_str(), 0, 0, &urlComp)) {
         return "";
     }
-    HINTERNET hInternet = InternetOpenA("CrossBASIC/4.3", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    HINTERNET hInternet = InternetOpenA("CrossBASIC/5.0", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
     if (!hInternet) return "";
-    HINTERNET hConnect = InternetConnectA(hInternet, hostName, urlComp.nPort, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
-    if (!hConnect) { InternetCloseHandle(hInternet); return ""; }
+
+    DWORD timeoutMs = 15000;
+    InternetSetOptionA(hInternet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
+    InternetSetOptionA(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
+
+    INTERNET_PORT port = urlComp.nPort ? urlComp.nPort : (urlComp.nScheme == INTERNET_SCHEME_HTTPS ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT);
+    HINTERNET hConnect = InternetConnectA(hInternet, hostName, port, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+    if (!hConnect) {
+        InternetCloseHandle(hInternet);
+        return "";
+    }
     DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE;
     if (urlComp.nScheme == INTERNET_SCHEME_HTTPS) flags |= INTERNET_FLAG_SECURE;
-    HINTERNET hRequest = HttpOpenRequestA(hConnect, "POST", urlPath, NULL, NULL, NULL, flags, 0);
-    if (!hRequest) { InternetCloseHandle(hConnect); InternetCloseHandle(hInternet); return ""; }
-    const char* headers = "Content-Type: application/json\r\n";
-    BOOL sent = HttpSendRequestA(hRequest, headers, static_cast<DWORD>(strlen(headers)), (LPVOID)postData.data(), static_cast<DWORD>(postData.size()));
+    std::string verb = method;
+    upperInPlace(verb);
+    HINTERNET hRequest = HttpOpenRequestA(hConnect, verb.c_str(), urlPath, NULL, NULL, NULL, flags, 0);
+    if (!hRequest) {
+        InternetCloseHandle(hConnect);
+        InternetCloseHandle(hInternet);
+        return "";
+    }
+    std::string hdrs = headers;
+    if (hdrs.empty() && !postData.empty()) {
+        hdrs = "Content-Type: application/json\r\n";
+    }
+    BOOL sent = HttpSendRequestA(hRequest, hdrs.empty() ? NULL : hdrs.c_str(), static_cast<DWORD>(hdrs.size()),
+                                (LPVOID)(postData.empty() ? NULL : postData.c_str()), static_cast<DWORD>(postData.size()));
+    if (!sent) {
+        InternetCloseHandle(hRequest);
+        InternetCloseHandle(hConnect);
+        InternetCloseHandle(hInternet);
+        return "";
+    }
+    DWORD statusCode = 0;
+    DWORD statusSize = sizeof(statusCode);
+    if (HttpQueryInfoA(hRequest, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &statusCode, &statusSize, NULL)) {
+        g_lastHttpStatus = static_cast<int>(statusCode);
+    }
     std::string result;
-    if (sent) {
-        char buffer[4096];
-        DWORD bytesRead = 0;
-        while (InternetReadFile(hRequest, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0) {
-            result.append(buffer, bytesRead);
-        }
+    char buffer[4096];
+    DWORD bytesRead = 0;
+    while (InternetReadFile(hRequest, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0) {
+        result.append(buffer, bytesRead);
+        if (result.size() > 32 * 1024 * 1024) break; // 32MB DoS protection limit
     }
     InternetCloseHandle(hRequest);
     InternetCloseHandle(hConnect);
     InternetCloseHandle(hInternet);
     return result;
 }
-#else
+
 static std::string httpGet(const std::string& url) {
-    std::string cmd = "curl -s -L \"" + url + "\"";
-    FILE* fp = popen(cmd.c_str(), "r");
-    if (!fp) return "";
-    std::string res;
-    char buf[1024];
-    while (fgets(buf, sizeof(buf), fp)) res += buf;
-    pclose(fp);
-    return res;
+    return httpRequest("GET", url, "", "");
 }
+
 static std::string httpPost(const std::string& url, const std::string& postData) {
-    std::string cmd = "curl -s -L -X POST -d \"" + postData + "\" \"" + url + "\"";
-    FILE* fp = popen(cmd.c_str(), "r");
-    if (!fp) return "";
-    std::string res;
-    char buf[1024];
-    while (fgets(buf, sizeof(buf), fp)) res += buf;
-    pclose(fp);
-    return res;
+    return httpRequest("POST", url, "Content-Type: application/json\r\n", postData);
 }
-#endif
+
+static int jsonArrayLength(const std::string& json) {
+    size_t start = json.find('[');
+    if (start == std::string::npos) return 0;
+    size_t end = json.rfind(']');
+    if (end == std::string::npos || end <= start) return 0;
+    std::string inner = json.substr(start + 1, end - start - 1);
+    int count = 0;
+    bool inQuote = false;
+    int bracketDepth = 0;
+    int braceDepth = 0;
+    bool hasToken = false;
+    for (size_t i = 0; i < inner.size(); ++i) {
+        char c = inner[i];
+        if (c == '"' && (i == 0 || inner[i-1] != '\\')) inQuote = !inQuote;
+        else if (!inQuote) {
+            if (c == '[') bracketDepth++;
+            else if (c == ']') bracketDepth--;
+            else if (c == '{') braceDepth++;
+            else if (c == '}') braceDepth--;
+            else if (c == ',' && bracketDepth == 0 && braceDepth == 0) {
+                count++;
+                hasToken = false;
+                continue;
+            }
+        }
+        if (!std::isspace(static_cast<unsigned char>(c))) hasToken = true;
+    }
+    if (hasToken) count++;
+    return count;
+}
+
+static std::string jsonArrayGetAt(const std::string& json, int index) {
+    if (index < 0) return "";
+    size_t start = json.find('[');
+    if (start == std::string::npos) return "";
+    size_t end = json.rfind(']');
+    if (end == std::string::npos || end <= start) return "";
+    std::string inner = json.substr(start + 1, end - start - 1);
+    int curIdx = 0;
+    std::string current;
+    bool inQuote = false;
+    int bracketDepth = 0;
+    int braceDepth = 0;
+    for (size_t i = 0; i < inner.size(); ++i) {
+        char c = inner[i];
+        if (c == '"' && (i == 0 || inner[i-1] != '\\')) inQuote = !inQuote;
+        else if (!inQuote) {
+            if (c == '[') bracketDepth++;
+            else if (c == ']') bracketDepth--;
+            else if (c == '{') braceDepth++;
+            else if (c == '}') braceDepth--;
+            else if (c == ',' && bracketDepth == 0 && braceDepth == 0) {
+                if (curIdx == index) {
+                    size_t f = current.find_first_not_of(" \t\r\n");
+                    size_t l = current.find_last_not_of(" \t\r\n");
+                    if (f != std::string::npos) {
+                        std::string res = current.substr(f, l - f + 1);
+                        if (res.size() >= 2 && res.front() == '"' && res.back() == '"') return res.substr(1, res.size() - 2);
+                        return res;
+                    }
+                    return "";
+                }
+                curIdx++;
+                current.clear();
+                continue;
+            }
+        }
+        current += c;
+    }
+    if (curIdx == index) {
+        size_t f = current.find_first_not_of(" \t\r\n");
+        size_t l = current.find_last_not_of(" \t\r\n");
+        if (f != std::string::npos) {
+            std::string res = current.substr(f, l - f + 1);
+            if (res.size() >= 2 && res.front() == '"' && res.back() == '"') return res.substr(1, res.size() - 2);
+            return res;
+        }
+    }
+    return "";
+}
 
 static std::string getBundleStartTag() {
-    return std::string("\n<<<---CBASIC_") + "BUNDLE_START--->>>\n";
+    // XOR with 0xAA so literal string tag is never pooled in .rdata
+    static const uint8_t enc[] = {
+        0x0a ^ 0xAA, '<' ^ 0xAA, '<' ^ 0xAA, '<' ^ 0xAA, '-' ^ 0xAA, '-' ^ 0xAA, '-' ^ 0xAA,
+        'C' ^ 0xAA, 'B' ^ 0xAA, 'A' ^ 0xAA, 'S' ^ 0xAA, 'I' ^ 0xAA, 'C' ^ 0xAA, '_' ^ 0xAA,
+        'B' ^ 0xAA, 'U' ^ 0xAA, 'N' ^ 0xAA, 'D' ^ 0xAA, 'L' ^ 0xAA, 'E' ^ 0xAA, '_' ^ 0xAA,
+        'S' ^ 0xAA, 'T' ^ 0xAA, 'A' ^ 0xAA, 'R' ^ 0xAA, 'T' ^ 0xAA,
+        '-' ^ 0xAA, '-' ^ 0xAA, '-' ^ 0xAA, '>' ^ 0xAA, '>' ^ 0xAA, '>' ^ 0xAA, 0x0a ^ 0xAA
+    };
+    std::string res;
+    res.reserve(sizeof(enc));
+    for (uint8_t b : enc) res.push_back(static_cast<char>(b ^ 0xAA));
+    return res;
 }
 static std::string getBundleEndTag() {
-    return std::string("\n<<<---CBASIC_") + "BUNDLE_END--->>>\n";
+    static const uint8_t enc[] = {
+        0x0a ^ 0xAA, '<' ^ 0xAA, '<' ^ 0xAA, '<' ^ 0xAA, '-' ^ 0xAA, '-' ^ 0xAA, '-' ^ 0xAA,
+        'C' ^ 0xAA, 'B' ^ 0xAA, 'A' ^ 0xAA, 'S' ^ 0xAA, 'I' ^ 0xAA, 'C' ^ 0xAA, '_' ^ 0xAA,
+        'B' ^ 0xAA, 'U' ^ 0xAA, 'N' ^ 0xAA, 'D' ^ 0xAA, 'L' ^ 0xAA, 'E' ^ 0xAA, '_' ^ 0xAA,
+        'E' ^ 0xAA, 'N' ^ 0xAA, 'D' ^ 0xAA,
+        '-' ^ 0xAA, '-' ^ 0xAA, '-' ^ 0xAA, '>' ^ 0xAA, '>' ^ 0xAA, '>' ^ 0xAA, 0x0a ^ 0xAA
+    };
+    std::string res;
+    res.reserve(sizeof(enc));
+    for (uint8_t b : enc) res.push_back(static_cast<char>(b ^ 0xAA));
+    return res;
 }
 
 static std::string getSelfExecutablePath() {
@@ -2740,17 +3458,128 @@ static double dbExec(int handle, const std::string& sql) {
         it->second.dirty = true;
         saveDbToDisk(it->second);
         return 1.0;
+    } else if (sUpper.rfind("UPDATE", 0) == 0) {
+        size_t p = 6;
+        while (p < sUpper.size() && std::isspace(static_cast<unsigned char>(sUpper[p]))) p++;
+        size_t sp = sUpper.find("SET", p);
+        if (sp == std::string::npos) return 0.0;
+        std::string tblName = trimSql(s.substr(p, sp - p));
+        auto tit = it->second.tables.find(tblName);
+        if (tit == it->second.tables.end()) return 0.0;
+
+        size_t wp = sUpper.find("WHERE", sp + 3);
+        std::string setClause = (wp != std::string::npos) ? trimSql(s.substr(sp + 3, wp - sp - 3)) : trimSql(s.substr(sp + 3));
+        std::string whereClause = (wp != std::string::npos) ? trimSql(s.substr(wp + 5)) : "";
+
+        std::vector<std::pair<int, std::string>> updates;
+        for (const auto& assignment : splitSqlTokens(setClause)) {
+            size_t eq = assignment.find('=');
+            if (eq == std::string::npos) continue;
+            std::string col = trimSql(assignment.substr(0, eq));
+            std::string val = trimSql(assignment.substr(eq + 1));
+            if (val.size() >= 2 && ((val.front() == '\'' && val.back() == '\'') || (val.front() == '"' && val.back() == '"'))) {
+                val = val.substr(1, val.size() - 2);
+            }
+            int colIdx = -1;
+            for (size_t i = 0; i < tit->second.columns.size(); ++i) {
+                std::string c1 = tit->second.columns[i];
+                std::string c2 = col;
+                upperInPlace(c1);
+                upperInPlace(c2);
+                if (c1 == c2) { colIdx = static_cast<int>(i); break; }
+            }
+            if (colIdx >= 0) updates.push_back({colIdx, val});
+        }
+
+        double count = 0;
+        for (auto& row : tit->second.rows) {
+            bool matches = true;
+            if (!whereClause.empty()) {
+                std::string wc = whereClause;
+                const char* ops[] = {"!=", "<>", "<=", ">=", "=", "<", ">"};
+                std::string op = "";
+                size_t opPos = std::string::npos;
+                for (const char* o : ops) {
+                    size_t fp = wc.find(o);
+                    if (fp != std::string::npos) { op = o; opPos = fp; break; }
+                }
+                if (!op.empty() && opPos != std::string::npos) {
+                    std::string cName = trimSql(wc.substr(0, opPos));
+                    std::string tVal = trimSql(wc.substr(opPos + op.size()));
+                    if (tVal.size() >= 2 && ((tVal.front() == '\'' && tVal.back() == '\'') || (tVal.front() == '"' && tVal.back() == '"'))) {
+                        tVal = tVal.substr(1, tVal.size() - 2);
+                    }
+                    int cIdx = -1;
+                    for (size_t i = 0; i < tit->second.columns.size(); ++i) {
+                        std::string c1 = tit->second.columns[i];
+                        std::string c2 = cName;
+                        upperInPlace(c1); upperInPlace(c2);
+                        if (c1 == c2) { cIdx = static_cast<int>(i); break; }
+                    }
+                    if (cIdx >= 0 && cIdx < static_cast<int>(row.size())) {
+                        std::string aVal = row[cIdx];
+                        if (op == "=") matches = (aVal == tVal);
+                        else if (op == "!=" || op == "<>") matches = (aVal != tVal);
+                    }
+                }
+            }
+            if (matches) {
+                for (const auto& u : updates) {
+                    if (u.first < static_cast<int>(row.size())) row[u.first] = u.second;
+                }
+                count += 1.0;
+            }
+        }
+        it->second.dirty = true;
+        saveDbToDisk(it->second);
+        return count;
     } else if (sUpper.rfind("DELETE FROM", 0) == 0) {
         size_t p = 11;
         while (p < sUpper.size() && std::isspace(static_cast<unsigned char>(sUpper[p]))) p++;
         size_t wp = sUpper.find("WHERE", p);
         std::string tblName = (wp != std::string::npos) ? trimSql(s.substr(p, wp - p)) : trimSql(s.substr(p));
+        std::string whereClause = (wp != std::string::npos) ? trimSql(s.substr(wp + 5)) : "";
         auto tit = it->second.tables.find(tblName);
         if (tit == it->second.tables.end()) return 0.0;
         double count = 0;
-        if (wp == std::string::npos) {
+        if (whereClause.empty()) {
             count = static_cast<double>(tit->second.rows.size());
             tit->second.rows.clear();
+        } else {
+            std::string wc = whereClause;
+            const char* ops[] = {"!=", "<>", "<=", ">=", "=", "<", ">"};
+            std::string op = "";
+            size_t opPos = std::string::npos;
+            for (const char* o : ops) {
+                size_t fp = wc.find(o);
+                if (fp != std::string::npos) { op = o; opPos = fp; break; }
+            }
+            if (!op.empty() && opPos != std::string::npos) {
+                std::string cName = trimSql(wc.substr(0, opPos));
+                std::string tVal = trimSql(wc.substr(opPos + op.size()));
+                if (tVal.size() >= 2 && ((tVal.front() == '\'' && tVal.back() == '\'') || (tVal.front() == '"' && tVal.back() == '"'))) {
+                    tVal = tVal.substr(1, tVal.size() - 2);
+                }
+                int cIdx = -1;
+                for (size_t i = 0; i < tit->second.columns.size(); ++i) {
+                    std::string c1 = tit->second.columns[i];
+                    std::string c2 = cName;
+                    upperInPlace(c1); upperInPlace(c2);
+                    if (c1 == c2) { cIdx = static_cast<int>(i); break; }
+                }
+                if (cIdx >= 0) {
+                    auto& rows = tit->second.rows;
+                    auto rit = std::remove_if(rows.begin(), rows.end(), [&](const std::vector<std::string>& row) {
+                        if (cIdx < static_cast<int>(row.size())) {
+                            std::string aVal = row[cIdx];
+                            bool match = (op == "=" ? aVal == tVal : (op == "!=" || op == "<>" ? aVal != tVal : false));
+                            if (match) { count += 1.0; return true; }
+                        }
+                        return false;
+                    });
+                    rows.erase(rit, rows.end());
+                }
+            }
         }
         it->second.dirty = true;
         saveDbToDisk(it->second);
@@ -2772,6 +3601,7 @@ static std::string dbQuery(int handle, const std::string& sql) {
     std::string colsStr = trimSql(s.substr(6, fp - 6));
     size_t wp = sUpper.find("WHERE", fp + 4);
     std::string tblName = (wp != std::string::npos) ? trimSql(s.substr(fp + 4, wp - fp - 4)) : trimSql(s.substr(fp + 4));
+    std::string whereClause = (wp != std::string::npos) ? trimSql(s.substr(wp + 5)) : "";
 
     auto tit = it->second.tables.find(tblName);
     if (tit == it->second.tables.end()) return "[]";
@@ -2783,9 +3613,40 @@ static std::string dbQuery(int handle, const std::string& sql) {
         for (const auto& c : splitSqlTokens(colsStr)) reqCols.push_back(c);
     }
 
+    std::string op = "";
+    size_t opPos = std::string::npos;
+    std::string whereCol = "";
+    std::string whereVal = "";
+    int whereColIdx = -1;
+    if (!whereClause.empty()) {
+        const char* ops[] = {"!=", "<>", "<=", ">=", "=", "<", ">"};
+        for (const char* o : ops) {
+            size_t p = whereClause.find(o);
+            if (p != std::string::npos) { op = o; opPos = p; break; }
+        }
+        if (!op.empty() && opPos != std::string::npos) {
+            whereCol = trimSql(whereClause.substr(0, opPos));
+            whereVal = trimSql(whereClause.substr(opPos + op.size()));
+            if (whereVal.size() >= 2 && ((whereVal.front() == '\'' && whereVal.back() == '\'') || (whereVal.front() == '"' && whereVal.back() == '"'))) {
+                whereVal = whereVal.substr(1, whereVal.size() - 2);
+            }
+            for (size_t i = 0; i < tit->second.columns.size(); ++i) {
+                std::string c1 = tit->second.columns[i];
+                std::string c2 = whereCol;
+                upperInPlace(c1); upperInPlace(c2);
+                if (c1 == c2) { whereColIdx = static_cast<int>(i); break; }
+            }
+        }
+    }
+
     std::string out = "[";
     bool firstRow = true;
     for (const auto& row : tit->second.rows) {
+        if (whereColIdx >= 0 && whereColIdx < static_cast<int>(row.size())) {
+            std::string aVal = row[whereColIdx];
+            if (op == "=" && aVal != whereVal) continue;
+            if ((op == "!=" || op == "<>") && aVal == whereVal) continue;
+        }
         if (!firstRow) out += ", ";
         firstRow = false;
         out += "{";
@@ -2810,14 +3671,29 @@ static std::string dbQuery(int handle, const std::string& sql) {
 // ----------------------------------------------------------------------------
 // NATIVE ZIP ARCHIVING (tar-based)
 // ----------------------------------------------------------------------------
+static bool isSafePathForShell(const std::string& p) {
+    if (p.empty()) return false;
+    for (char c : p) {
+        if (c == '"' || c == '&' || c == '|' || c == ';' || c == '^' ||
+            c == '%' || c == '$' || c == '`' || c == '\n' || c == '\r' ||
+            c == '<' || c == '>') {
+            return false;
+        }
+    }
+    return true;
+}
+
 static double zipPack(const std::string& archivePath, const std::string& sourcePath) {
     std::string sArchive, sSource, err;
     if (!resolveSandboxPath(archivePath, sArchive, err)) return -1.0;
     if (!resolveSandboxPath(sourcePath, sSource, err)) return -1.0;
+    if (!isSafePathForShell(sArchive) || !isSafePathForShell(sSource)) return -1.0;
 
     std::string pdir = fs::path(sSource).parent_path().string();
     if (pdir.empty()) pdir = ".";
     std::string fn = fs::path(sSource).filename().string();
+    if (!isSafePathForShell(pdir) || !isSafePathForShell(fn)) return -1.0;
+
     std::string cmd = "tar -a -cf \"" + sArchive + "\" -C \"" + pdir + "\" \"" + fn + "\"";
     int ret = std::system(cmd.c_str());
     return static_cast<double>(ret);
@@ -2827,6 +3703,7 @@ static double zipUnpack(const std::string& archivePath, const std::string& destD
     std::string sArchive, sDest, err;
     if (!resolveSandboxPath(archivePath, sArchive, err)) return -1.0;
     if (!resolveSandboxPath(destDir, sDest, err)) return -1.0;
+    if (!isSafePathForShell(sArchive) || !isSafePathForShell(sDest)) return -1.0;
 
     fs::create_directories(sDest);
     std::string cmd = "tar -xf \"" + sArchive + "\" -C \"" + sDest + "\"";
@@ -2896,7 +3773,7 @@ static std::string getDemoSource(const std::string& name) {
 // ----------------------------------------------------------------------------
 // FULL-SCREEN TUI EDITOR
 // ----------------------------------------------------------------------------
-static bool runTuiEditor(std::vector<std::string>& lines, const std::string& title) {
+static bool runTuiEditor(std::vector<std::string>& lines, const std::string& title, const std::string& savePath = "") {
     if (lines.empty()) lines.push_back("");
     int curRow = 0;
     int curCol = 0;
@@ -2914,17 +3791,29 @@ static bool runTuiEditor(std::vector<std::string>& lines, const std::string& tit
 #endif
     int textRows = screenRows > 4 ? screenRows - 2 : 20;
 
+    auto saveToDisk = [&]() {
+        if (!savePath.empty()) {
+            std::ofstream ofile(savePath);
+            for (const auto& l : lines) ofile << l << "\n";
+            modified = false;
+        }
+    };
+
     auto refreshScreen = [&]() {
         std::string buf = "\033[H";
         buf += "\033[7m[CrossBASIC Editor - " + title + "]\033[0m\033[K\n";
         for (int i = 0; i < textRows; ++i) {
             int lineIdx = topRow + i;
             if (lineIdx < static_cast<int>(lines.size())) {
+                char lnoBuf[32];
+                snprintf(lnoBuf, sizeof(lnoBuf), "\033[90m%4d |\033[0m ", lineIdx + 1);
+                buf += lnoBuf;
                 std::string l = lines[lineIdx];
-                if (static_cast<int>(l.size()) > screenCols) l = l.substr(0, screenCols);
-                buf += l;
+                int maxTextLen = screenCols > 8 ? screenCols - 8 : screenCols;
+                if (static_cast<int>(l.size()) > maxTextLen) l = l.substr(0, maxTextLen);
+                buf += highlightBasicLine(l);
             } else {
-                buf += "\033[90m~\033[0m";
+                buf += "\033[90m   ~ |\033[0m";
             }
             buf += "\033[K\n";
         }
@@ -2933,7 +3822,7 @@ static bool runTuiEditor(std::vector<std::string>& lines, const std::string& tit
                ", Col: " + std::to_string(curCol + 1) + 
                (modified ? " [Modified]" : " [Saved]") +
                " | Ctrl+S: Save | Ctrl+Q: Exit\033[0m\033[K";
-        buf += "\033[" + std::to_string(curRow - topRow + 2) + ";" + std::to_string(curCol + 1) + "H";
+        buf += "\033[" + std::to_string(curRow - topRow + 2) + ";" + std::to_string(curCol + 8) + "H";
         std::cout << buf << std::flush;
     };
 
@@ -2963,11 +3852,33 @@ static bool runTuiEditor(std::vector<std::string>& lines, const std::string& tit
             } else if (code == 77) {
                 if (curCol < static_cast<int>(lines[curRow].size())) curCol++;
                 else if (curRow + 1 < static_cast<int>(lines.size())) { curRow++; curCol = 0; }
+            } else if (code == 83) { // Delete
+                if (curCol < static_cast<int>(lines[curRow].size())) {
+                    lines[curRow].erase(curCol, 1);
+                    modified = true;
+                } else if (curRow + 1 < static_cast<int>(lines.size())) {
+                    lines[curRow] += lines[curRow + 1];
+                    lines.erase(lines.begin() + curRow + 1);
+                    modified = true;
+                }
+            } else if (code == 71) { // Home
+                curCol = 0;
+            } else if (code == 79) { // End
+                curCol = static_cast<int>(lines[curRow].size());
+            } else if (code == 73) { // Page Up
+                curRow = (curRow >= textRows) ? curRow - textRows : 0;
+            } else if (code == 81) { // Page Down
+                curRow = std::min(static_cast<int>(lines.size()) - 1, curRow + textRows);
             }
         } else if (ch == 17 || ch == 27) {
             break;
         } else if (ch == 19) {
+            saveToDisk();
             modified = false;
+        } else if (ch == 9) { // Tab
+            lines[curRow].insert(curCol, "  ");
+            curCol += 2;
+            modified = true;
         } else if (ch == 13 || ch == 10) {
             std::string rest = lines[curRow].substr(curCol);
             lines[curRow] = lines[curRow].substr(0, curCol);
@@ -3023,16 +3934,31 @@ class VirtualMachine {
     int lastErrorLine = 0;
     std::string lastErrorMessage;
     
+    struct CallFrame {
+        int returnIp = -1;
+        std::vector<std::pair<int, Value>> savedVars;
+    };
     std::vector<Value> stack;
     std::vector<size_t> callStack;
+    std::vector<CallFrame> callFrames;
     std::vector<VMForLoop> forLoopStack;
+    struct VMForEachLoop {
+        int varIdx;
+        std::vector<Value> items;
+        size_t nextIdx;
+        int startIp;
+        int endIpExclusive;
+    };
+    std::vector<VMForEachLoop> forEachStack;
+    std::unordered_map<std::string, UserTypeDefinition> userTypes;
+    std::string currentDefType;
     size_t ip = 0;
     int printColumn = 0;
     double lastRndValue = 0.0;
     // Mersenne Twister PRNG: better distribution than rand(). Seeded in run().
     std::mt19937 rng;
     std::uniform_real_distribution<double> rndDist{0.0, 1.0};
-    size_t maxInstructionSteps = 1000000;
+    size_t maxInstructionSteps = 50000000;
     // Maximum GOSUB/CALL nesting depth. Prevents unbounded call-stack growth
     // from recursive BASIC programs exhausting memory.
     size_t maxCallStackDepth = 10000;
@@ -3240,7 +4166,7 @@ class VirtualMachine {
     }
 
     bool isNumber(const Value& val) const {
-        return std::holds_alternative<double>(val);
+        return ::isNumber(val);
     }
 
     bool requireNumericUnary(const Value& val, const char* op, int line) {
@@ -3257,9 +4183,17 @@ class VirtualMachine {
 
     bool parseNumericValue(const Value& val, bool& ok) {
         ok = false;
+        if (std::holds_alternative<int64_t>(val)) {
+            ok = true;
+            return static_cast<double>(std::get<int64_t>(val));
+        }
         if (std::holds_alternative<double>(val)) {
             ok = true;
             return std::get<double>(val);
+        }
+        if (std::holds_alternative<bool>(val)) {
+            ok = true;
+            return std::get<bool>(val) ? 1.0 : 0.0;
         }
         if (std::holds_alternative<std::string>(val)) {
             const std::string& text = std::get<std::string>(val);
@@ -3277,11 +4211,9 @@ class VirtualMachine {
     }
 
     bool compareValues(const Value& a, const Value& b, const char* op, int line, bool& result) {
-        bool bothNumeric = std::holds_alternative<double>(a) && std::holds_alternative<double>(b);
-        bool bothString = std::holds_alternative<std::string>(a) && std::holds_alternative<std::string>(b);
-        if (bothNumeric) {
-            double av = std::get<double>(a);
-            double bv = std::get<double>(b);
+        if (std::holds_alternative<int64_t>(a) && std::holds_alternative<int64_t>(b)) {
+            int64_t av = std::get<int64_t>(a);
+            int64_t bv = std::get<int64_t>(b);
             if (std::string(op) == "=") result = av == bv;
             else if (std::string(op) == "<") result = av < bv;
             else if (std::string(op) == ">") result = av > bv;
@@ -3292,6 +4224,20 @@ class VirtualMachine {
             return true;
         }
 
+        if (isNumber(a) && isNumber(b)) {
+            double av = asDouble(a);
+            double bv = asDouble(b);
+            if (std::string(op) == "=") result = av == bv;
+            else if (std::string(op) == "<") result = av < bv;
+            else if (std::string(op) == ">") result = av > bv;
+            else if (std::string(op) == "<=") result = av <= bv;
+            else if (std::string(op) == ">=") result = av >= bv;
+            else if (std::string(op) == "<>") result = av != bv;
+            else result = false;
+            return true;
+        }
+
+        bool bothString = std::holds_alternative<std::string>(a) && std::holds_alternative<std::string>(b);
         if (bothString) {
             const std::string& av = std::get<std::string>(a);
             const std::string& bv = std::get<std::string>(b);
@@ -3300,6 +4246,16 @@ class VirtualMachine {
             else if (std::string(op) == ">") result = av > bv;
             else if (std::string(op) == "<=") result = av <= bv;
             else if (std::string(op) == ">=") result = av >= bv;
+            else if (std::string(op) == "<>") result = av != bv;
+            else result = false;
+            return true;
+        }
+
+        bool bothBytes = std::holds_alternative<ByteBuffer>(a) && std::holds_alternative<ByteBuffer>(b);
+        if (bothBytes) {
+            const auto& av = std::get<ByteBuffer>(a);
+            const auto& bv = std::get<ByteBuffer>(b);
+            if (std::string(op) == "=") result = av == bv;
             else if (std::string(op) == "<>") result = av != bv;
             else result = false;
             return true;
@@ -3610,12 +4566,174 @@ public:
                 case OpCode::PUSH_VAL: push(instr.operand); break;
                 case OpCode::LOAD_VAR: {
                     int varIdx = static_cast<int>(asDouble(instr.operand));
-                    push(getVariable(varIdx));
+                    if (arrays.count(varIdx)) {
+                        std::string json = "[";
+                        bool first = true;
+                        for (const auto& elem : arrays[varIdx].data) {
+                            if (!first) json += ", ";
+                            first = false;
+                            if (std::holds_alternative<std::string>(elem)) {
+                                json += "\"" + std::get<std::string>(elem) + "\"";
+                            } else {
+                                json += valueToString(elem);
+                            }
+                        }
+                        json += "]";
+                        push(json);
+                    } else {
+                        push(getVariable(varIdx));
+                    }
                     break;
                 }
                 case OpCode::STORE_VAR: {
                     int varIdx = static_cast<int>(asDouble(instr.operand));
-                    setVariable(varIdx, pop());
+                    Value val = pop();
+                    if (std::holds_alternative<std::shared_ptr<UserTypeInstance>>(val)) {
+                        auto inst = std::get<std::shared_ptr<UserTypeInstance>>(val);
+                        if (inst) val = inst->clone();
+                    }
+                    setVariable(varIdx, val);
+                    break;
+                }
+                case OpCode::DEF_TYPE: {
+                    std::string typeName = valueToString(instr.operand);
+                    currentDefType = typeName;
+                    userTypes[typeName].name = typeName;
+                    userTypes[typeName].fields.clear();
+                    break;
+                }
+                case OpCode::DEF_TYPE_FIELD: {
+                    std::string fieldName = (instr.targetIp >= 0 && instr.targetIp < static_cast<int>(symbolNames.size())) ? symbolNames[instr.targetIp] : "";
+                    userTypes[currentDefType].fields.push_back({fieldName, instr.operand});
+                    break;
+                }
+                case OpCode::END_DEF_TYPE: {
+                    currentDefType.clear();
+                    break;
+                }
+                case OpCode::INIT_UDT: {
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    std::string typeName = (instr.targetIp >= 0 && instr.targetIp < static_cast<int>(symbolNames.size())) ? symbolNames[instr.targetIp] : "";
+                    auto inst = std::make_shared<UserTypeInstance>();
+                    inst->typeName = typeName;
+                    if (userTypes.count(typeName)) {
+                        for (const auto& f : userTypes[typeName].fields) {
+                            inst->fields[f.name] = f.defaultValue;
+                        }
+                    }
+                    setVariable(varIdx, inst);
+                    break;
+                }
+                case OpCode::INIT_UDT_ARRAY: {
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    std::string typeName = (instr.targetIp >= 0 && instr.targetIp < static_cast<int>(symbolNames.size())) ? symbolNames[instr.targetIp] : "";
+                    if (arrays.count(varIdx)) {
+                        for (auto& elem : arrays[varIdx].data) {
+                            auto inst = std::make_shared<UserTypeInstance>();
+                            inst->typeName = typeName;
+                            if (userTypes.count(typeName)) {
+                                for (const auto& f : userTypes[typeName].fields) {
+                                    inst->fields[f.name] = f.defaultValue;
+                                }
+                            }
+                            elem = inst;
+                        }
+                    }
+                    break;
+                }
+                case OpCode::LOAD_FIELD: {
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    std::string fieldName = (instr.targetIp >= 0 && instr.targetIp < static_cast<int>(symbolNames.size())) ? symbolNames[instr.targetIp] : "";
+                    Value cur = getVariable(varIdx);
+                    if (std::holds_alternative<std::shared_ptr<UserTypeInstance>>(cur)) {
+                        auto inst = std::get<std::shared_ptr<UserTypeInstance>>(cur);
+                        if (inst && inst->fields.count(fieldName)) {
+                            push(inst->fields[fieldName]);
+                        } else {
+                            push(0.0);
+                        }
+                    } else {
+                        push(0.0);
+                    }
+                    break;
+                }
+                case OpCode::STORE_FIELD: {
+                    Value val = pop();
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    std::string fieldName = (instr.targetIp >= 0 && instr.targetIp < static_cast<int>(symbolNames.size())) ? symbolNames[instr.targetIp] : "";
+                    Value cur = getVariable(varIdx);
+                    std::shared_ptr<UserTypeInstance> inst;
+                    if (std::holds_alternative<std::shared_ptr<UserTypeInstance>>(cur)) {
+                        inst = std::get<std::shared_ptr<UserTypeInstance>>(cur);
+                    }
+                    if (!inst) {
+                        inst = std::make_shared<UserTypeInstance>();
+                        setVariable(varIdx, inst);
+                    }
+                    inst->fields[fieldName] = val;
+                    break;
+                }
+                case OpCode::LOAD_ARRAY_FIELD: {
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    int dims = instr.targetIp;
+                    std::string fieldName = (!instr.targets.empty() && instr.targets[0] >= 0 && instr.targets[0] < static_cast<int>(symbolNames.size())) ? symbolNames[instr.targets[0]] : "";
+                    if (dims <= 0) {
+                        runtimeError("Array reference requires at least one subscript", instr.line);
+                        push(0.0);
+                        break;
+                    }
+                    auto indices = popArrayIndices(dims);
+                    if (!arrays.count(varIdx)) {
+                        arrays[varIdx] = makeImplicitArray(dims, instr.line);
+                    }
+                    auto& arr = arrays[varIdx];
+                    bool ok = false;
+                    int linear = flattenArrayIndex(arr, indices, instr.line, ok);
+                    if (ok) {
+                        Value& elem = arr.data[linear];
+                        if (std::holds_alternative<std::shared_ptr<UserTypeInstance>>(elem)) {
+                            auto inst = std::get<std::shared_ptr<UserTypeInstance>>(elem);
+                            if (inst && inst->fields.count(fieldName)) {
+                                push(inst->fields[fieldName]);
+                            } else {
+                                push(0.0);
+                            }
+                        } else {
+                            push(0.0);
+                        }
+                    } else {
+                        push(0.0);
+                    }
+                    break;
+                }
+                case OpCode::STORE_ARRAY_FIELD: {
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    int dims = instr.targetIp;
+                    std::string fieldName = (!instr.targets.empty() && instr.targets[0] >= 0 && instr.targets[0] < static_cast<int>(symbolNames.size())) ? symbolNames[instr.targets[0]] : "";
+                    Value val = pop();
+                    if (dims <= 0) {
+                        runtimeError("Array assignment requires at least one subscript", instr.line);
+                        break;
+                    }
+                    auto indices = popArrayIndices(dims);
+                    if (!arrays.count(varIdx)) {
+                        arrays[varIdx] = makeImplicitArray(dims, instr.line);
+                    }
+                    auto& arr = arrays[varIdx];
+                    bool ok = false;
+                    int linear = flattenArrayIndex(arr, indices, instr.line, ok);
+                    if (ok) {
+                        Value& elem = arr.data[linear];
+                        std::shared_ptr<UserTypeInstance> inst;
+                        if (std::holds_alternative<std::shared_ptr<UserTypeInstance>>(elem)) {
+                            inst = std::get<std::shared_ptr<UserTypeInstance>>(elem);
+                        }
+                        if (!inst) {
+                            inst = std::make_shared<UserTypeInstance>();
+                            elem = inst;
+                        }
+                        inst->fields[fieldName] = val;
+                    }
                     break;
                 }
                 case OpCode::SET_OPTION_BASE: {
@@ -3702,11 +4820,21 @@ public:
                         handle.recordLen = recLen;
                         handle.currentRecord = 1;
                         if (!handle.forRandom) runtimeError("OPEN failed for RANDOM: " + sandboxedPath, instr.line);
+                    } else if (instr.targetIp == 4) {
+                        handle.random.open(sandboxedPath, std::ios::in | std::ios::out | std::ios::binary);
+                        if (!handle.random.is_open()) {
+                            std::ofstream createFile(sandboxedPath, std::ios::out | std::ios::binary);
+                            createFile.close();
+                            handle.random.open(sandboxedPath, std::ios::in | std::ios::out | std::ios::binary);
+                        }
+                        handle.forBinary = handle.random.is_open();
+                        handle.forRandom = handle.forBinary;
+                        if (!handle.forBinary) runtimeError("OPEN failed for BINARY: " + sandboxedPath, instr.line);
                     } else {
                         runtimeError("Unsupported OPEN mode", instr.line);
                     }
 
-                    if (handle.forInput || handle.forOutput || handle.forRandom) {
+                    if (handle.forInput || handle.forOutput || handle.forRandom || handle.forBinary) {
                         openFiles[channel] = std::move(handle);
                     }
                     break;
@@ -4094,6 +5222,7 @@ public:
                 }
                 case OpCode::CMD_SLEEP: {
                     double sec = asDouble(pop());
+                    stepCount = 0; // Reset execution step limit for interactive/daemon loops
                     if (sec > 0.0) {
                         DWORD ms = static_cast<DWORD>(std::lround(sec * 1000.0));
                         Sleep(ms);
@@ -4117,7 +5246,8 @@ public:
                     break;
                 }
                 case OpCode::EXIT_FOR: {
-                    if (!forLoopStack.empty()) forLoopStack.pop_back();
+                    if (!forEachStack.empty()) forEachStack.pop_back();
+                    else if (!forLoopStack.empty()) forLoopStack.pop_back();
                     if (instr.targetIp >= 0) { ip = instr.targetIp; continue; }
                     break;
                 }
@@ -4174,10 +5304,19 @@ public:
                 }
                 case OpCode::ADD: {
                     Value b = pop(), a = pop();
-                    if (std::holds_alternative<double>(a) && std::holds_alternative<double>(b)) {
-                        push(std::get<double>(a) + std::get<double>(b));
-                    } else if (std::holds_alternative<std::string>(a) && std::holds_alternative<std::string>(b)) {
-                        push(std::get<std::string>(a) + std::get<std::string>(b));
+                    if (std::holds_alternative<int64_t>(a) && std::holds_alternative<int64_t>(b)) {
+                        int64_t ia = std::get<int64_t>(a);
+                        int64_t ib = std::get<int64_t>(b);
+                        if ((ib > 0 && ia > std::numeric_limits<int64_t>::max() - ib) ||
+                            (ib < 0 && ia < std::numeric_limits<int64_t>::min() - ib)) {
+                            push(static_cast<double>(ia) + static_cast<double>(ib));
+                        } else {
+                            push(ia + ib);
+                        }
+                    } else if (isNumber(a) && isNumber(b)) {
+                        push(asDouble(a) + asDouble(b));
+                    } else if (std::holds_alternative<std::string>(a) || std::holds_alternative<std::string>(b)) {
+                        push(valueToString(a) + valueToString(b));
                     } else {
                         runtimeError("Type mismatch in '+' operation", instr.line);
                         push(0.0);
@@ -4186,50 +5325,86 @@ public:
                 }
                 case OpCode::SUB: {
                     Value b = pop(), a = pop();
-                    if (requireNumericBinary(a, b, "-", instr.line)) push(std::get<double>(a) - std::get<double>(b));
-                    else push(0.0);
+                    if (std::holds_alternative<int64_t>(a) && std::holds_alternative<int64_t>(b)) {
+                        int64_t ia = std::get<int64_t>(a);
+                        int64_t ib = std::get<int64_t>(b);
+                        if ((ib < 0 && ia > std::numeric_limits<int64_t>::max() + ib) ||
+                            (ib > 0 && ia < std::numeric_limits<int64_t>::min() + ib)) {
+                            push(static_cast<double>(ia) - static_cast<double>(ib));
+                        } else {
+                            push(ia - ib);
+                        }
+                    } else if (requireNumericBinary(a, b, "-", instr.line)) {
+                        push(asDouble(a) - asDouble(b));
+                    } else {
+                        push(0.0);
+                    }
                     break;
                 }
                 case OpCode::MUL: {
                     Value b = pop(), a = pop();
-                    if (requireNumericBinary(a, b, "*", instr.line)) push(std::get<double>(a) * std::get<double>(b));
-                    else push(0.0);
+                    if (std::holds_alternative<int64_t>(a) && std::holds_alternative<int64_t>(b)) {
+                        int64_t ia = std::get<int64_t>(a);
+                        int64_t ib = std::get<int64_t>(b);
+                        bool ovf = false;
+                        if (ia > 0 && ib > 0 && ia > std::numeric_limits<int64_t>::max() / ib) ovf = true;
+                        else if (ia > 0 && ib < 0 && ib < std::numeric_limits<int64_t>::min() / ia) ovf = true;
+                        else if (ia < 0 && ib > 0 && ia < std::numeric_limits<int64_t>::min() / ib) ovf = true;
+                        else if (ia < 0 && ib < 0 && ia < std::numeric_limits<int64_t>::max() / ib) ovf = true;
+                        if (ovf) push(static_cast<double>(ia) * static_cast<double>(ib));
+                        else push(ia * ib);
+                    } else if (requireNumericBinary(a, b, "*", instr.line)) {
+                        push(asDouble(a) * asDouble(b));
+                    } else {
+                        push(0.0);
+                    }
                     break;
                 }
                 case OpCode::POW: {
                     Value b = pop(), a = pop();
-                    if (requireNumericBinary(a, b, "^", instr.line)) push(std::pow(std::get<double>(a), std::get<double>(b)));
+                    if (requireNumericBinary(a, b, "^", instr.line)) push(std::pow(asDouble(a), asDouble(b)));
                     else push(0.0);
                     break;
                 }
                 case OpCode::DIV: {
                     Value b = pop(), a = pop();
                     if (!requireNumericBinary(a, b, "/", instr.line)) { push(0.0); break; }
-                    double divisor = std::get<double>(b);
+                    double divisor = asDouble(b);
                     if (divisor == 0.0) { runtimeError("Division by zero", instr.line); push(0.0); }
-                    else push(std::get<double>(a) / divisor);
+                    else push(asDouble(a) / divisor);
                     break;
                 }
                 case OpCode::INT_DIV: {
                     Value b = pop(), a = pop();
                     if (!requireNumericBinary(a, b, "\\", instr.line)) { push(0.0); break; }
-                    double divisor = std::get<double>(b);
-                    if (divisor == 0.0) { runtimeError("Integer division by zero", instr.line); push(0.0); }
-                    else push(std::floor(std::get<double>(a) / divisor));
+                    int64_t divisor = asInt64(b);
+                    if (divisor == 0) { runtimeError("Integer division by zero", instr.line); push(static_cast<int64_t>(0)); }
+                    else push(static_cast<int64_t>(asInt64(a) / divisor));
                     break;
                 }
                 case OpCode::MODULO: {
                     Value b = pop(), a = pop();
                     if (!requireNumericBinary(a, b, "MOD", instr.line)) { push(0.0); break; }
-                    double divisor = std::get<double>(b);
-                    if (divisor == 0.0) { runtimeError("Modulo by zero", instr.line); push(0.0); }
-                    else push(std::fmod(std::get<double>(a), divisor));
+                    if (std::holds_alternative<int64_t>(a) && std::holds_alternative<int64_t>(b)) {
+                        int64_t divisor = std::get<int64_t>(b);
+                        if (divisor == 0) { runtimeError("Modulo by zero", instr.line); push(static_cast<int64_t>(0)); }
+                        else push(static_cast<int64_t>(std::get<int64_t>(a) % divisor));
+                    } else {
+                        double divisor = asDouble(b);
+                        if (divisor == 0.0) { runtimeError("Modulo by zero", instr.line); push(0.0); }
+                        else push(std::fmod(asDouble(a), divisor));
+                    }
                     break;
                 }
                 case OpCode::NEGATE: {
                     Value v = pop();
-                    if (requireNumericUnary(v, "unary -", instr.line)) push(-std::get<double>(v));
-                    else push(0.0);
+                    if (std::holds_alternative<int64_t>(v)) {
+                        push(-std::get<int64_t>(v));
+                    } else if (requireNumericUnary(v, "unary -", instr.line)) {
+                        push(-asDouble(v));
+                    } else {
+                        push(0.0);
+                    }
                     break;
                 }
                 case OpCode::CMP_EQ: {
@@ -4276,44 +5451,45 @@ public:
                 }
                 case OpCode::LOGICAL_AND: {
                     Value b = pop(), a = pop();
-                    if (std::holds_alternative<double>(a) && std::holds_alternative<double>(b)) {
-                        long long ia = static_cast<long long>(std::lround(std::get<double>(a)));
-                        long long ib = static_cast<long long>(std::lround(std::get<double>(b)));
-                        push(static_cast<double>(ia & ib));
+                    if (std::holds_alternative<bool>(a) && std::holds_alternative<bool>(b)) {
+                        push(std::get<bool>(a) && std::get<bool>(b));
+                    } else if (isNumber(a) && isNumber(b)) {
+                        push(static_cast<int64_t>(asInt64(a) & asInt64(b)));
                     } else {
-                        push((valueToBool(a) && valueToBool(b)) ? -1.0 : 0.0);
+                        push(valueToBool(a) && valueToBool(b));
                     }
                     break;
                 }
                 case OpCode::LOGICAL_OR: {
                     Value b = pop(), a = pop();
-                    if (std::holds_alternative<double>(a) && std::holds_alternative<double>(b)) {
-                        long long ia = static_cast<long long>(std::lround(std::get<double>(a)));
-                        long long ib = static_cast<long long>(std::lround(std::get<double>(b)));
-                        push(static_cast<double>(ia | ib));
+                    if (std::holds_alternative<bool>(a) && std::holds_alternative<bool>(b)) {
+                        push(std::get<bool>(a) || std::get<bool>(b));
+                    } else if (isNumber(a) && isNumber(b)) {
+                        push(static_cast<int64_t>(asInt64(a) | asInt64(b)));
                     } else {
-                        push((valueToBool(a) || valueToBool(b)) ? -1.0 : 0.0);
+                        push(valueToBool(a) || valueToBool(b));
                     }
                     break;
                 }
                 case OpCode::LOGICAL_XOR: {
                     Value b = pop(), a = pop();
-                    if (std::holds_alternative<double>(a) && std::holds_alternative<double>(b)) {
-                        long long ia = static_cast<long long>(std::lround(std::get<double>(a)));
-                        long long ib = static_cast<long long>(std::lround(std::get<double>(b)));
-                        push(static_cast<double>(ia ^ ib));
+                    if (std::holds_alternative<bool>(a) && std::holds_alternative<bool>(b)) {
+                        push(std::get<bool>(a) != std::get<bool>(b));
+                    } else if (isNumber(a) && isNumber(b)) {
+                        push(static_cast<int64_t>(asInt64(a) ^ asInt64(b)));
                     } else {
-                        push((valueToBool(a) != valueToBool(b)) ? -1.0 : 0.0);
+                        push(valueToBool(a) != valueToBool(b));
                     }
                     break;
                 }
                 case OpCode::LOGICAL_NOT: {
                     Value v = pop();
-                    if (std::holds_alternative<double>(v)) {
-                        long long iv = static_cast<long long>(std::lround(std::get<double>(v)));
-                        push(static_cast<double>(~iv));
+                    if (std::holds_alternative<bool>(v)) {
+                        push(!std::get<bool>(v));
+                    } else if (isNumber(v)) {
+                        push(static_cast<int64_t>(~asInt64(v)));
                     } else {
-                        push(!valueToBool(v) ? -1.0 : 0.0);
+                        push(!valueToBool(v));
                     }
                     break;
                 }
@@ -4402,6 +5578,64 @@ public:
                     }
                     break;
                 }
+                case OpCode::FOR_EACH_INIT: {
+                    Value coll = pop();
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    std::vector<Value> items;
+
+                    if (std::holds_alternative<std::string>(coll)) {
+                        const std::string& str = std::get<std::string>(coll);
+                        size_t first = str.find_first_not_of(" \t\r\n");
+                        if (first != std::string::npos && str[first] == '[') {
+                            int len = jsonArrayLength(str);
+                            for (int i = 0; i < len; ++i) {
+                                items.push_back(jsonArrayGetAt(str, i));
+                            }
+                        } else {
+                            int arrSym = -1;
+                            for (size_t si = 0; si < symbolNames.size(); ++si) {
+                                if (symbolNames[si] == str) { arrSym = static_cast<int>(si); break; }
+                            }
+                            if (arrSym >= 0 && arrays.count(arrSym)) {
+                                for (const auto& v : arrays[arrSym].data) items.push_back(v);
+                            } else {
+                                std::stringstream ss(str);
+                                std::string itm;
+                                while (std::getline(ss, itm, ',')) {
+                                    size_t f = itm.find_first_not_of(" \t\r\n");
+                                    size_t l = itm.find_last_not_of(" \t\r\n");
+                                    if (f != std::string::npos) items.push_back(itm.substr(f, l - f + 1));
+                                    else items.push_back(std::string(""));
+                                }
+                            }
+                        }
+                    } else if (std::holds_alternative<ByteBuffer>(coll)) {
+                        const auto& buf = std::get<ByteBuffer>(coll);
+                        for (uint8_t b : buf) items.push_back(static_cast<int64_t>(b));
+                    } else {
+                        items.push_back(coll);
+                    }
+
+                    if (items.empty()) {
+                        if (instr.targetIp >= 0) { ip = instr.targetIp; continue; }
+                    } else {
+                        setVariable(varIdx, items[0]);
+                        forEachStack.push_back({varIdx, std::move(items), 1, static_cast<int>(ip + 1), instr.targetIp});
+                    }
+                    break;
+                }
+                case OpCode::FOR_EACH_NEXT: {
+                    if (!forEachStack.empty()) {
+                        auto& loop = forEachStack.back();
+                        if (loop.nextIdx < loop.items.size()) {
+                            setVariable(loop.varIdx, loop.items[loop.nextIdx++]);
+                            if (instr.targetIp >= 0) { ip = instr.targetIp; continue; }
+                        } else {
+                            forEachStack.pop_back();
+                        }
+                    }
+                    break;
+                }
                 case OpCode::READ_VAR: {
                     int varIdx = static_cast<int>(asDouble(instr.operand));
                     if (dataPtr < dataValues.size()) {
@@ -4477,11 +5711,249 @@ public:
                     if (!callStack.empty()) {
                         int returnIp = static_cast<int>(callStack.back());
                         callStack.pop_back();
+                        if (!callFrames.empty() && callFrames.back().returnIp == returnIp) {
+                            for (const auto& sv : callFrames.back().savedVars) {
+                                setVariable(sv.first, sv.second);
+                            }
+                            callFrames.pop_back();
+                        }
                         unwindForLoopsForJump(returnIp);
                         ip = static_cast<size_t>(returnIp);
                         continue;
                     }
                     break;
+                case OpCode::ENTER_PROC: {
+                    CallFrame frame;
+                    frame.returnIp = callStack.empty() ? -1 : static_cast<int>(callStack.back());
+                    for (int v : instr.targets) {
+                        frame.savedVars.push_back({v, getVariable(v)});
+                    }
+                    callFrames.push_back(std::move(frame));
+                    break;
+                }
+                case OpCode::REDIM_ARRAY: {
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    int dims = instr.targetIp;
+                    bool preserve = (!instr.targets.empty() && instr.targets[0] == 1);
+                    std::vector<int> bounds(dims);
+                    for (int i = dims - 1; i >= 0; --i) {
+                        bounds[i] = static_cast<int>(asDouble(pop()));
+                    }
+                    std::string err;
+                    if (!redimArrayChecked(arrays[varIdx], bounds, optionBase, preserve, err)) {
+                        runtimeError(err, instr.line);
+                    }
+                    break;
+                }
+                case OpCode::CMD_MID_ASSIGN: {
+                    int varIdx = instr.targetIp;
+                    bool hasLen = (asDouble(instr.operand) > 0.5);
+                    std::string repl = valueToString(pop());
+                    int len = static_cast<int>(repl.size());
+                    if (hasLen) len = static_cast<int>(asDouble(pop()));
+                    int start = static_cast<int>(asDouble(pop()));
+                    std::string currentVal = valueToString(getVariable(varIdx));
+                    if (start >= 1 && start <= static_cast<int>(currentVal.size()) && len > 0) {
+                        int copyLen = std::min(len, static_cast<int>(repl.size()));
+                        copyLen = std::min(copyLen, static_cast<int>(currentVal.size()) - (start - 1));
+                        for (int i = 0; i < copyLen; ++i) {
+                            currentVal[start - 1 + i] = repl[i];
+                        }
+                        setVariable(varIdx, currentVal);
+                    }
+                    break;
+                }
+                case OpCode::FN_LBOUND: {
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    int hasDim = instr.targetIp;
+                    int dim = hasDim ? static_cast<int>(asDouble(pop())) : 1;
+                    auto it = arrays.find(varIdx);
+                    if (it == arrays.end()) push(static_cast<double>(optionBase));
+                    else push(static_cast<double>(getArrayLBound(it->second, dim, optionBase)));
+                    break;
+                }
+                case OpCode::FN_UBOUND: {
+                    int varIdx = static_cast<int>(asDouble(instr.operand));
+                    int hasDim = instr.targetIp;
+                    int dim = hasDim ? static_cast<int>(asDouble(pop())) : 1;
+                    auto it = arrays.find(varIdx);
+                    if (it == arrays.end()) push(-1.0);
+                    else push(static_cast<double>(getArrayUBound(it->second, dim, optionBase)));
+                    break;
+                }
+                case OpCode::FN_FREEFILE: {
+                    int nextFree = 1;
+                    while (openFiles.find(nextFree) != openFiles.end() && nextFree <= 255) nextFree++;
+                    push(static_cast<double>(nextFree));
+                    break;
+                }
+                case OpCode::CMD_SHELL: {
+                    std::string cmd = valueToString(pop());
+                    int ret = std::system(cmd.c_str());
+                    (void)ret;
+                    break;
+                }
+                case OpCode::FN_SHELL: {
+                    std::string cmd = valueToString(pop());
+                    int ret = std::system(cmd.c_str());
+                    push(static_cast<double>(ret));
+                    break;
+                }
+                case OpCode::FN_EXEC: {
+                    std::string cmd = valueToString(pop());
+                    std::string out;
+                    FILE* fp = _popen(cmd.c_str(), "r");
+                    if (fp) {
+                        char buf[512];
+                        while (fgets(buf, sizeof(buf), fp)) {
+                            out += buf;
+                            if (out.size() > 16 * 1024 * 1024) break; // 16MB DoS protection limit
+                        }
+                        _pclose(fp);
+                    }
+                    push(out);
+                    break;
+                }
+                case OpCode::FN_ENVIRON: {
+                    std::string name = valueToString(pop());
+                    char* val = nullptr;
+                    size_t len = 0;
+                    if (_dupenv_s(&val, &len, name.c_str()) == 0 && val) {
+                        std::string res(val);
+                        free(val);
+                        push(res);
+                    } else {
+                        push(std::string(""));
+                    }
+                    break;
+                }
+                case OpCode::CMD_SETENV: {
+                    std::string val = valueToString(pop());
+                    std::string name = valueToString(pop());
+                    _putenv_s(name.c_str(), val.c_str());
+                    break;
+                }
+                case OpCode::FN_REG_GET: {
+                    std::string valName = valueToString(pop());
+                    std::string subKey = valueToString(pop());
+                    std::string rootStr = valueToString(pop());
+                    upperInPlace(rootStr);
+                    HKEY hRoot = HKEY_CURRENT_USER;
+                    if (rootStr == "HKLM" || rootStr == "HKEY_LOCAL_MACHINE") hRoot = HKEY_LOCAL_MACHINE;
+                    else if (rootStr == "HKCU" || rootStr == "HKEY_CURRENT_USER") hRoot = HKEY_CURRENT_USER;
+                    else if (rootStr == "HKCR" || rootStr == "HKEY_CLASSES_ROOT") hRoot = HKEY_CLASSES_ROOT;
+                    else if (rootStr == "HKU" || rootStr == "HKEY_USERS") hRoot = HKEY_USERS;
+
+                    HKEY hKey = NULL;
+                    Value regResult = std::string("");
+                    if (RegOpenKeyExA(hRoot, subKey.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+                        DWORD bufSize = 0;
+                        DWORD type = 0;
+                        if (RegQueryValueExA(hKey, valName.empty() ? NULL : valName.c_str(), NULL, &type, NULL, &bufSize) == ERROR_SUCCESS && bufSize > 0) {
+                            std::vector<BYTE> vbuf(bufSize + 2, 0);
+                            if (RegQueryValueExA(hKey, valName.empty() ? NULL : valName.c_str(), NULL, &type, vbuf.data(), &bufSize) == ERROR_SUCCESS) {
+                                if (type == REG_SZ || type == REG_EXPAND_SZ) {
+                                    regResult = std::string(reinterpret_cast<char*>(vbuf.data()));
+                                } else if (type == REG_DWORD && bufSize >= sizeof(DWORD)) {
+                                    regResult = static_cast<int64_t>(*reinterpret_cast<DWORD*>(vbuf.data()));
+                                } else if (type == REG_QWORD && bufSize >= sizeof(uint64_t)) {
+                                    regResult = static_cast<int64_t>(*reinterpret_cast<uint64_t*>(vbuf.data()));
+                                } else if (type == REG_BINARY) {
+                                    ByteBuffer bb(vbuf.begin(), vbuf.begin() + bufSize);
+                                    regResult = bb;
+                                } else if (type == REG_MULTI_SZ) {
+                                    std::string json = "[";
+                                    const char* p = reinterpret_cast<char*>(vbuf.data());
+                                    bool first = true;
+                                    while (*p) {
+                                        if (!first) json += ", ";
+                                        first = false;
+                                        json += escapeJsonString(p);
+                                        p += strlen(p) + 1;
+                                    }
+                                    json += "]";
+                                    regResult = json;
+                                }
+                            }
+                        }
+                        RegCloseKey(hKey);
+                    }
+                    push(regResult);
+                    break;
+                }
+                case OpCode::FN_JSON_LEN: {
+                    std::string json = valueToString(pop());
+                    push(static_cast<double>(jsonArrayLength(json)));
+                    break;
+                }
+                case OpCode::FN_JSON_GET_AT: {
+                    int idx = static_cast<int>(asDouble(pop()));
+                    std::string json = valueToString(pop());
+                    push(jsonArrayGetAt(json, idx));
+                    break;
+                }
+                case OpCode::FN_HTTP_STATUS: {
+                    push(static_cast<double>(g_lastHttpStatus));
+                    break;
+                }
+                case OpCode::FN_HTTP_REQUEST: {
+                    std::string postData = valueToString(pop());
+                    std::string headers = valueToString(pop());
+                    std::string url = valueToString(pop());
+                    std::string method = valueToString(pop());
+                    push(httpRequest(method, url, headers, postData));
+                    break;
+                }
+                case OpCode::FN_GET_BYTES: {
+                    int count = static_cast<int>(asInt64(pop()));
+                    int channel = asCheckedPositiveChannel(pop(), instr.line, "GET_BYTES");
+                    auto it = openFiles.find(channel);
+                    ByteBuffer buf;
+                    if (it != openFiles.end() && it->second.random.is_open() && count > 0) {
+                        buf.resize(count);
+                        it->second.random.read(reinterpret_cast<char*>(buf.data()), count);
+                        std::streamsize actual = it->second.random.gcount();
+                        if (actual < count) buf.resize(static_cast<size_t>(actual));
+                    }
+                    push(buf);
+                    break;
+                }
+                case OpCode::CMD_PUT_BYTES: {
+                    Value v = pop();
+                    ByteBuffer bytes = asByteBuffer(v);
+                    int channel = asCheckedPositiveChannel(pop(), instr.line, "PUT_BYTES");
+                    auto it = openFiles.find(channel);
+                    if (it != openFiles.end() && it->second.random.is_open() && !bytes.empty()) {
+                        it->second.random.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                        it->second.random.flush();
+                    }
+                    break;
+                }
+                case OpCode::FN_BYTES_TO_HEX: {
+                    Value v = pop();
+                    push(bytesToHex(asByteBuffer(v)));
+                    break;
+                }
+                case OpCode::FN_HEX_TO_BYTES: {
+                    std::string h = valueToString(pop());
+                    push(hexToBytes(h));
+                    break;
+                }
+                case OpCode::FN_GET_BYTE: {
+                    int idx = static_cast<int>(asInt64(pop()));
+                    ByteBuffer b = asByteBuffer(pop());
+                    if (idx >= 0 && idx < static_cast<int>(b.size())) {
+                        push(static_cast<int64_t>(b[idx]));
+                    } else {
+                        push(static_cast<int64_t>(0));
+                    }
+                    break;
+                }
+                case OpCode::FN_BYTE_LEN: {
+                    ByteBuffer b = asByteBuffer(pop());
+                    push(static_cast<int64_t>(b.size()));
+                    break;
+                }
                 case OpCode::FN_SQRT: push(std::sqrt(asDouble(pop()))); break;
                 case OpCode::FN_ABS: push(std::abs(asDouble(pop()))); break;
                 case OpCode::FN_RND: {
@@ -5123,7 +6595,7 @@ static bool readReplLine(std::string& outLine, std::vector<std::string>& history
 }
 
 void runRepl() {
-    std::cout << "CrossBASIC Interpreter & Virtual Machine v4.4\n";
+    std::cout << "CrossBASIC Interpreter & Virtual Machine v5.0\n";
     std::cout << "Type BASIC statements, 'VERSION', 'SAVE', 'LOAD', 'HELP', or 'EXIT' to quit.\n\n";
 
     VirtualMachine vm;
@@ -5131,6 +6603,18 @@ void runRepl() {
 
     // Command history for up-arrow recall.
     std::vector<std::string> history;
+    std::string histFile = "";
+    char* userProf = nullptr;
+    size_t upLen = 0;
+    if (_dupenv_s(&userProf, &upLen, "USERPROFILE") == 0 && userProf) {
+        histFile = std::string(userProf) + "\\.cbasic_history";
+        free(userProf);
+        std::ifstream hf(histFile);
+        std::string hl;
+        while (std::getline(hf, hl)) {
+            if (!hl.empty()) history.push_back(hl);
+        }
+    }
 
     std::string line;
     while (true) {
@@ -5146,6 +6630,10 @@ void runRepl() {
         if (history.empty() || history.back() != trimmed) {
             history.push_back(trimmed);
             if (history.size() > 100) history.erase(history.begin());
+            if (!histFile.empty()) {
+                std::ofstream hf(histFile, std::ios::app);
+                if (hf.is_open()) hf << trimmed << "\n";
+            }
         }
 
         std::string upperLine = trimmed;
@@ -5210,7 +6698,22 @@ void runRepl() {
             vm.dumpVariables();
             continue;
         }
-        else if (upperCmd == "RUN") {
+        else if (upperCmd == "RUN" || upperCmd == "EXEC") {
+            std::string subArg;
+            css >> subArg;
+            if (!subArg.empty()) {
+                std::string filename = ensureExtension(subArg);
+                std::string sandboxedPath, sandboxError;
+                if (resolveSandboxPath(filename, sandboxedPath, sandboxError)) {
+                    std::ifstream sf(sandboxedPath);
+                    if (sf.is_open()) {
+                        std::stringstream sbuf;
+                        sbuf << sf.rdbuf();
+                        executeSource(sbuf.str(), false, false);
+                        continue;
+                    }
+                }
+            }
             if (programMemory.empty()) { std::cout << "No program stored in memory.\n"; continue; }
             std::stringstream fullSource;
             for (const auto& pair : programMemory) fullSource << pair.second << "\n";
@@ -5615,6 +7118,8 @@ void runRepl() {
 
 int main(int argc, char* argv[]) {
 #ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD dwMode = 0;
     if (GetConsoleMode(hOut, &dwMode)) {
@@ -5623,16 +7128,29 @@ int main(int argc, char* argv[]) {
     }
 #endif
     std::string selfExe = getSelfExecutablePath();
-    std::string bundledScript = extractBundledScript(selfExe);
-    if (!bundledScript.empty()) {
-        std::string cmdArgs;
-        for (int i = 1; i < argc; ++i) {
-            if (!cmdArgs.empty()) cmdArgs += " ";
-            cmdArgs += argv[i];
+    bool hasCliCommand = false;
+    if (argc > 1) {
+        std::string a1 = argv[1];
+        if (a1 == "run" || a1 == "exec" || a1 == "-e" || a1 == "--eval" ||
+            a1 == "--help" || a1 == "-h" || a1 == "/?" ||
+            a1 == "--version" || a1 == "-v" || a1 == "--demo" ||
+            a1 == "--bundle" || a1 == "-b" || a1 == "edit" ||
+            a1 == "--no-sandbox" || a1 == "--dump" || a1 == "--trace") {
+            hasCliCommand = true;
         }
-        g_commandArgs = cmdArgs;
-        executeSource(bundledScript, false, false);
-        return 0;
+    }
+    if (!hasCliCommand) {
+        std::string bundledScript = extractBundledScript(selfExe);
+        if (!bundledScript.empty()) {
+            std::string cmdArgs;
+            for (int i = 1; i < argc; ++i) {
+                if (!cmdArgs.empty()) cmdArgs += " ";
+                cmdArgs += argv[i];
+            }
+            g_commandArgs = cmdArgs;
+            executeSource(bundledScript, false, false);
+            return 0;
+        }
     }
     std::srand(static_cast<unsigned int>(std::time(nullptr)));
 
@@ -5641,6 +7159,15 @@ int main(int argc, char* argv[]) {
     if (ec) {
         printErrorLine("Error: Unable to resolve sandbox root directory.");
         return 1;
+    }
+
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--no-sandbox") {
+            g_sandboxDisabled = true;
+        } else if ((a == "--sandbox-dir" || a == "-root") && i + 1 < argc) {
+            g_virtualRoot = fs::path(argv[++i]);
+        }
     }
 
     if (argc > 1) {
@@ -5707,7 +7234,7 @@ int main(int argc, char* argv[]) {
                 std::string l;
                 while (std::getline(file, l)) lines.push_back(l);
             }
-            runTuiEditor(lines, filename);
+            runTuiEditor(lines, filename, sandboxedPath);
             std::ofstream ofile(sandboxedPath);
             for (const auto& l : lines) ofile << l << "\n";
             return 0;
@@ -5761,9 +7288,9 @@ int main(int argc, char* argv[]) {
         }
 
         int fileArgIdx = 1;
-        if (arg1 == "run" || arg1 == "RUN") {
+        if (arg1 == "run" || arg1 == "RUN" || arg1 == "exec" || arg1 == "EXEC") {
             if (argc < 3) {
-                printErrorLine("Error: 'run' requires a script filename.");
+                printErrorLine("Error: '" + arg1 + "' requires a script filename.");
                 return 1;
             }
             fileArgIdx = 2;

@@ -97,6 +97,8 @@ Maintenance Checklist (Single-File Discipline)
 #include <cerrno>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <functional>
 #include <io.h>
 #include <fcntl.h>
 #include <cstdio>
@@ -178,6 +180,7 @@ enum ExitCode {
 
 extern OutputOptions g_outputOptions;
 extern bool g_lastNoData;
+extern bool g_collectingStructuredPreset;
 
 constexpr size_t kMaxCapturedOutputChars = 8 * 1024 * 1024;
 constexpr int kMaxScriptDepth = 8;
@@ -221,6 +224,7 @@ struct WslDetectionResult;
 struct PasswordScrubber;
 extern OutputOptions g_outputOptions;
 extern bool g_lastNoData;
+extern bool g_collectingStructuredPreset;
 bool TryParseSshStrictHostKeyCheckingMode(const std::wstring& input, std::wstring& normalizedMode);
 bool TryParseTransportMode(const std::wstring& input, TransportMode& mode);
 bool TryParseWinRmBackendMode(const std::wstring& input, WinRmBackendMode& mode);
@@ -267,7 +271,7 @@ bool TryBuildInstanceSelectQueryFromObjectPath(const std::wstring& objectPath, s
 bool TryGetEnvironmentVariableValue(const wchar_t* name, std::wstring& value);
 bool CreateUniqueTempFile(const wchar_t* prefix, const wchar_t* extension, ScopedTempFile& tempFile);
 bool WriteUtf8TextFile(ScopedTempFile& tempFile, const std::wstring& content);
-bool CreateSshAskPassHelper(ScopedTempFile& helperFile);
+bool CreateSshAskPassHelper(ScopedTempFile& helperFile, const std::wstring& pipeName);
 bool RunSshCommandCaptureWithOptionalPassphrase(
     const WmiTargetConfig& target,
     const std::wstring& sshCommand,
@@ -292,6 +296,7 @@ bool RunSshPowerShellScriptCapture(const WmiTargetConfig& target, const std::wst
 bool RunSshConnectivityPreflight(const WmiTargetConfig& target, std::wstring& details);
 std::wstring NormalizeSshErrorText(const std::wstring& rawText);
 bool ProbeSshCapabilities(const WmiTargetConfig& target, std::vector<std::pair<std::wstring, std::wstring>>& rows, std::wstring& error);
+bool ParseSshCapabilityRows(const std::wstring& json, std::vector<std::pair<std::wstring, std::wstring>>& rows, std::wstring& error);
 const IWinRmBackend& GetWinRmBackend(WinRmBackendMode mode);
 std::vector<std::wstring> SplitAndTrimCommaList(const std::wstring& input);
 std::wstring TrimMatchingQuotes(const std::wstring& input);
@@ -550,6 +555,19 @@ private:
     HANDLE handle_;
 };
 
+class ScopedSensitiveBuffer {
+public:
+    explicit ScopedSensitiveBuffer(std::vector<char>& value) : value_(value) {}
+    ~ScopedSensitiveBuffer() {
+        if (!value_.empty()) {
+            SecureZeroMemory(value_.data(), value_.size());
+        }
+    }
+
+private:
+    std::vector<char>& value_;
+};
+
 class IWinRmBackend {
 public:
     virtual ~IWinRmBackend() {}
@@ -640,12 +658,13 @@ public:
         };
 
         std::wstring script = BuildSessionBlock(target);
+        script += L"$ErrorActionPreference='Stop';";
         script += L"$rows=Get-CimInstance @opts -Query '" + EscapePowerShellSingleQuoted(wqlQuery) + L"'";
         script += L"| Select-Object -Property " + buildSelectList() + L";";
         script += L"if($null -eq $rows){$rows=@();}";
 
         if (outputOptions.format == OutputFormat::Json) {
-            script += L"$rows | ConvertTo-Json -Depth 6 -Compress";
+            script += L"ConvertTo-Json -InputObject @($rows) -Depth 6 -Compress";
         } else if (outputOptions.format == OutputFormat::Csv) {
             script += L"$csv=$rows | ConvertTo-Csv -NoTypeInformation;";
             if (outputOptions.noHeader) {
@@ -685,6 +704,7 @@ public:
         }
 
         std::wstring script = BuildSessionBlock(target);
+        script += L"$ErrorActionPreference='Stop';";
         script += argScript;
         script += L"$r=Invoke-CimMethod @opts -ClassName '" + EscapePowerShellSingleQuoted(classNameOrPath) + L"' -MethodName '" + EscapePowerShellSingleQuoted(methodName) + L"' -Arguments $argMap;";
         script += L"if($null -ne $r -and $null -ne $r.ReturnValue){'ReturnValue=' + $r.ReturnValue}else{'Method Executed Successfully'}";
@@ -799,11 +819,12 @@ private:
         };
 
         std::wstring script;
+        script += L"$ErrorActionPreference='Stop';";
         script += L"$rows=Get-CimInstance -Namespace '" + EscapePowerShellSingleQuoted(target.wmiNamespace) + L"' -Query '" + EscapePowerShellSingleQuoted(wqlQuery) + L"'";
         script += L"| Select-Object -Property " + buildSelectList() + L";";
         script += L"if($null -eq $rows){$rows=@();}";
 
-        script += L"$rows | ConvertTo-Json -Depth 6 -Compress";
+        script += L"ConvertTo-Json -InputObject @($rows) -Depth 6 -Compress";
 
         return script;
     }
@@ -871,6 +892,7 @@ private:
         }
 
         std::wstring script = argScript;
+        script += L"$ErrorActionPreference='Stop';";
         script += L"$r=Invoke-CimMethod -Namespace '" + EscapePowerShellSingleQuoted(target.wmiNamespace) +
             L"' -ClassName '" + EscapePowerShellSingleQuoted(classNameOrPath) +
             L"' -MethodName '" + EscapePowerShellSingleQuoted(methodName) + L"' -Arguments $argMap;";
@@ -1468,7 +1490,6 @@ public:
             }
             return false;
         };
-
         auto isIntegerLiteral = [](const std::wstring& value) -> bool {
             if (value.empty()) return false;
             size_t start = 0;
@@ -1480,6 +1501,30 @@ public:
                 if (!iswdigit(value[i])) return false;
             }
             return true;
+        };
+
+        auto parseSigned = [](const std::wstring& value, long long minimum, long long maximum, long long& parsedOut) -> bool {
+            try {
+                size_t processed = 0;
+                const long long parsed = std::stoll(value, &processed, 10);
+                if (processed != value.size() || parsed < minimum || parsed > maximum) return false;
+                parsedOut = parsed;
+                return true;
+            } catch (...) {
+                return false;
+            }
+        };
+        auto parseUnsigned = [](const std::wstring& value, unsigned long long maximum, unsigned long long& parsedOut) -> bool {
+            if (value.empty() || value.front() == L'-') return false;
+            try {
+                size_t processed = 0;
+                const unsigned long long parsed = std::stoull(value, &processed, 10);
+                if (processed != value.size() || parsed > maximum) return false;
+                parsedOut = parsed;
+                return true;
+            } catch (...) {
+                return false;
+            }
         };
 
         auto addTypedElement = [&](MI_Instance* targetInstance, const std::wstring& name, MI_Type declaredType, const std::wstring& rawValue, bool hasDeclaredType) -> bool {
@@ -1524,42 +1569,58 @@ public:
                 switch (declaredType) {
                 case MI_SINT8: {
                     MI_Value value; memset(&value, 0, sizeof(value));
-                    value.sint8 = static_cast<MI_Sint8>(std::stoi(rawValue));
+                    long long parsed = 0;
+                    if (!parseSigned(rawValue, (std::numeric_limits<MI_Sint8>::min)(), (std::numeric_limits<MI_Sint8>::max)(), parsed)) return false;
+                    value.sint8 = static_cast<MI_Sint8>(parsed);
                     return add(value, MI_SINT8);
                 }
                 case MI_UINT8: {
                     MI_Value value; memset(&value, 0, sizeof(value));
-                    value.uint8 = static_cast<MI_Uint8>(std::stoul(rawValue));
+                    unsigned long long parsed = 0;
+                    if (!parseUnsigned(rawValue, (std::numeric_limits<MI_Uint8>::max)(), parsed)) return false;
+                    value.uint8 = static_cast<MI_Uint8>(parsed);
                     return add(value, MI_UINT8);
                 }
                 case MI_SINT16: {
                     MI_Value value; memset(&value, 0, sizeof(value));
-                    value.sint16 = static_cast<MI_Sint16>(std::stoi(rawValue));
+                    long long parsed = 0;
+                    if (!parseSigned(rawValue, (std::numeric_limits<MI_Sint16>::min)(), (std::numeric_limits<MI_Sint16>::max)(), parsed)) return false;
+                    value.sint16 = static_cast<MI_Sint16>(parsed);
                     return add(value, MI_SINT16);
                 }
                 case MI_UINT16: {
                     MI_Value value; memset(&value, 0, sizeof(value));
-                    value.uint16 = static_cast<MI_Uint16>(std::stoul(rawValue));
+                    unsigned long long parsed = 0;
+                    if (!parseUnsigned(rawValue, (std::numeric_limits<MI_Uint16>::max)(), parsed)) return false;
+                    value.uint16 = static_cast<MI_Uint16>(parsed);
                     return add(value, MI_UINT16);
                 }
                 case MI_SINT32: {
                     MI_Value value; memset(&value, 0, sizeof(value));
-                    value.sint32 = static_cast<MI_Sint32>(std::stol(rawValue));
+                    long long parsed = 0;
+                    if (!parseSigned(rawValue, (std::numeric_limits<MI_Sint32>::min)(), (std::numeric_limits<MI_Sint32>::max)(), parsed)) return false;
+                    value.sint32 = static_cast<MI_Sint32>(parsed);
                     return add(value, MI_SINT32);
                 }
                 case MI_UINT32: {
                     MI_Value value; memset(&value, 0, sizeof(value));
-                    value.uint32 = static_cast<MI_Uint32>(std::stoul(rawValue));
+                    unsigned long long parsed = 0;
+                    if (!parseUnsigned(rawValue, (std::numeric_limits<MI_Uint32>::max)(), parsed)) return false;
+                    value.uint32 = static_cast<MI_Uint32>(parsed);
                     return add(value, MI_UINT32);
                 }
                 case MI_SINT64: {
                     MI_Value value; memset(&value, 0, sizeof(value));
-                    value.sint64 = static_cast<MI_Sint64>(std::stoll(rawValue));
+                    long long parsed = 0;
+                    if (!parseSigned(rawValue, (std::numeric_limits<MI_Sint64>::min)(), (std::numeric_limits<MI_Sint64>::max)(), parsed)) return false;
+                    value.sint64 = static_cast<MI_Sint64>(parsed);
                     return add(value, MI_SINT64);
                 }
                 case MI_UINT64: {
                     MI_Value value; memset(&value, 0, sizeof(value));
-                    value.uint64 = static_cast<MI_Uint64>(std::stoull(rawValue));
+                    unsigned long long parsed = 0;
+                    if (!parseUnsigned(rawValue, (std::numeric_limits<MI_Uint64>::max)(), parsed)) return false;
+                    value.uint64 = static_cast<MI_Uint64>(parsed);
                     return add(value, MI_UINT64);
                 }
                 case MI_REAL32: {
@@ -1600,7 +1661,11 @@ public:
                     std::vector<std::wstring> items = SplitCsvLikeValues(rawValue);
                     std::vector<MI_Sint32> values;
                     values.reserve(items.size());
-                    for (const auto& item : items) values.push_back(static_cast<MI_Sint32>(std::stol(item)));
+                    for (const auto& item : items) {
+                        long long parsed = 0;
+                        if (!parseSigned(item, (std::numeric_limits<MI_Sint32>::min)(), (std::numeric_limits<MI_Sint32>::max)(), parsed)) return false;
+                        values.push_back(static_cast<MI_Sint32>(parsed));
+                    }
                     MI_Value value; memset(&value, 0, sizeof(value));
                     value.sint32a.data = values.data(); value.sint32a.size = static_cast<MI_Uint32>(values.size());
                     return !values.empty() && add(value, MI_SINT32A);
@@ -1609,7 +1674,11 @@ public:
                     std::vector<std::wstring> items = SplitCsvLikeValues(rawValue);
                     std::vector<MI_Uint32> values;
                     values.reserve(items.size());
-                    for (const auto& item : items) values.push_back(static_cast<MI_Uint32>(std::stoul(item)));
+                    for (const auto& item : items) {
+                        unsigned long long parsed = 0;
+                        if (!parseUnsigned(item, (std::numeric_limits<MI_Uint32>::max)(), parsed)) return false;
+                        values.push_back(static_cast<MI_Uint32>(parsed));
+                    }
                     MI_Value value; memset(&value, 0, sizeof(value));
                     value.uint32a.data = values.data(); value.uint32a.size = static_cast<MI_Uint32>(values.size());
                     return !values.empty() && add(value, MI_UINT32A);
@@ -1618,7 +1687,11 @@ public:
                     std::vector<std::wstring> items = SplitCsvLikeValues(rawValue);
                     std::vector<MI_Sint64> values;
                     values.reserve(items.size());
-                    for (const auto& item : items) values.push_back(static_cast<MI_Sint64>(std::stoll(item)));
+                    for (const auto& item : items) {
+                        long long parsed = 0;
+                        if (!parseSigned(item, (std::numeric_limits<MI_Sint64>::min)(), (std::numeric_limits<MI_Sint64>::max)(), parsed)) return false;
+                        values.push_back(static_cast<MI_Sint64>(parsed));
+                    }
                     MI_Value value; memset(&value, 0, sizeof(value));
                     value.sint64a.data = values.data(); value.sint64a.size = static_cast<MI_Uint32>(values.size());
                     return !values.empty() && add(value, MI_SINT64A);
@@ -1627,7 +1700,11 @@ public:
                     std::vector<std::wstring> items = SplitCsvLikeValues(rawValue);
                     std::vector<MI_Uint64> values;
                     values.reserve(items.size());
-                    for (const auto& item : items) values.push_back(static_cast<MI_Uint64>(std::stoull(item)));
+                    for (const auto& item : items) {
+                        unsigned long long parsed = 0;
+                        if (!parseUnsigned(item, (std::numeric_limits<MI_Uint64>::max)(), parsed)) return false;
+                        values.push_back(static_cast<MI_Uint64>(parsed));
+                    }
                     MI_Value value; memset(&value, 0, sizeof(value));
                     value.uint64a.data = values.data(); value.uint64a.size = static_cast<MI_Uint32>(values.size());
                     return !values.empty() && add(value, MI_UINT64A);
@@ -1896,6 +1973,29 @@ public:
             }
             return false;
         };
+        auto parseSigned = [](const std::wstring& value, long long minimum, long long maximum, long long& parsedOut) -> bool {
+            try {
+                size_t processed = 0;
+                const long long parsed = std::stoll(value, &processed, 10);
+                if (processed != value.size() || parsed < minimum || parsed > maximum) return false;
+                parsedOut = parsed;
+                return true;
+            } catch (...) {
+                return false;
+            }
+        };
+        auto parseUnsigned = [](const std::wstring& value, unsigned long long maximum, unsigned long long& parsedOut) -> bool {
+            if (value.empty() || value.front() == L'-') return false;
+            try {
+                size_t processed = 0;
+                const unsigned long long parsed = std::stoull(value, &processed, 10);
+                if (processed != value.size() || parsed > maximum) return false;
+                parsedOut = parsed;
+                return true;
+            } catch (...) {
+                return false;
+            }
+        };
 
         std::wstring query;
         if (!TryBuildInstanceSelectQueryFromObjectPath(objectPath, query)) {
@@ -2021,14 +2121,14 @@ public:
                 newValue.boolean = b;
                 break;
             }
-            case MI_SINT8: newValue.sint8 = static_cast<MI_Sint8>(std::stoi(propValue)); break;
-            case MI_UINT8: newValue.uint8 = static_cast<MI_Uint8>(std::stoul(propValue)); break;
-            case MI_SINT16: newValue.sint16 = static_cast<MI_Sint16>(std::stoi(propValue)); break;
-            case MI_UINT16: newValue.uint16 = static_cast<MI_Uint16>(std::stoul(propValue)); break;
-            case MI_SINT32: newValue.sint32 = static_cast<MI_Sint32>(std::stol(propValue)); break;
-            case MI_UINT32: newValue.uint32 = static_cast<MI_Uint32>(std::stoul(propValue)); break;
-            case MI_SINT64: newValue.sint64 = static_cast<MI_Sint64>(std::stoll(propValue)); break;
-            case MI_UINT64: newValue.uint64 = static_cast<MI_Uint64>(std::stoull(propValue)); break;
+            case MI_SINT8: { long long parsed = 0; converted = parseSigned(propValue, (std::numeric_limits<MI_Sint8>::min)(), (std::numeric_limits<MI_Sint8>::max)(), parsed); if (converted) newValue.sint8 = static_cast<MI_Sint8>(parsed); break; }
+            case MI_UINT8: { unsigned long long parsed = 0; converted = parseUnsigned(propValue, (std::numeric_limits<MI_Uint8>::max)(), parsed); if (converted) newValue.uint8 = static_cast<MI_Uint8>(parsed); break; }
+            case MI_SINT16: { long long parsed = 0; converted = parseSigned(propValue, (std::numeric_limits<MI_Sint16>::min)(), (std::numeric_limits<MI_Sint16>::max)(), parsed); if (converted) newValue.sint16 = static_cast<MI_Sint16>(parsed); break; }
+            case MI_UINT16: { unsigned long long parsed = 0; converted = parseUnsigned(propValue, (std::numeric_limits<MI_Uint16>::max)(), parsed); if (converted) newValue.uint16 = static_cast<MI_Uint16>(parsed); break; }
+            case MI_SINT32: { long long parsed = 0; converted = parseSigned(propValue, (std::numeric_limits<MI_Sint32>::min)(), (std::numeric_limits<MI_Sint32>::max)(), parsed); if (converted) newValue.sint32 = static_cast<MI_Sint32>(parsed); break; }
+            case MI_UINT32: { unsigned long long parsed = 0; converted = parseUnsigned(propValue, (std::numeric_limits<MI_Uint32>::max)(), parsed); if (converted) newValue.uint32 = static_cast<MI_Uint32>(parsed); break; }
+            case MI_SINT64: { long long parsed = 0; converted = parseSigned(propValue, (std::numeric_limits<MI_Sint64>::min)(), (std::numeric_limits<MI_Sint64>::max)(), parsed); if (converted) newValue.sint64 = static_cast<MI_Sint64>(parsed); break; }
+            case MI_UINT64: { unsigned long long parsed = 0; converted = parseUnsigned(propValue, (std::numeric_limits<MI_Uint64>::max)(), parsed); if (converted) newValue.uint64 = static_cast<MI_Uint64>(parsed); break; }
             case MI_REAL32: newValue.real32 = static_cast<MI_Real32>(std::stof(propValue)); break;
             case MI_REAL64: newValue.real64 = static_cast<MI_Real64>(std::stod(propValue)); break;
             case MI_CHAR16:

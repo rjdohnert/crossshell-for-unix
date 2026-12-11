@@ -11,6 +11,7 @@ add_executable(grep
     grep_options.cpp
     grep_evaluator.cpp
     grep_search.cpp
+    grep_pcre.cpp
     grep_pipeline.cpp
     grep_app.cpp
 )

@@ -1,6 +1,9 @@
 #include "xmic_common.hpp"
 
 bool ExecuteRamStatusSummary(const WmiTargetConfig& target, const std::wstring& wmiLocale, const WmiSecurityConfig& securityConfig) {
+    if (g_collectingStructuredPreset && g_outputOptions.format == OutputFormat::Csv) {
+        std::wcout << static_cast<wchar_t>(0x1e);
+    }
     if (target.transport != TransportMode::DcomRpc) {
         return ExecuteWMIQuery(
             target,

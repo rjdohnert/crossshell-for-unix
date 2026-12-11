@@ -65,7 +65,7 @@ struct AutoconfProject {
     std::map<std::string, std::string> defines;
 };
 
-void run_autoconf(const std::vector<std::string>& args);
+int run_autoconf(const std::vector<std::string>& args);
 
 } // namespace AutoconfModule
 

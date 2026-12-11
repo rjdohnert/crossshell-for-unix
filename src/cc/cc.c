@@ -1,659 +1,892 @@
 /**
- * ============================================================================
- * Program     : cc (Intelligent Clang/GCC compiler wrapper for Windows NT)
- * CrossShell for UNIX
- * Copyright 2026 PC/OpenSystems LLC.  All Rights Reserved
- * Licensed under the terms of the BSD 3-Clause License 
- * ============================================================================
+ * CrossShell cc - native Clang/GCC compiler driver for Windows
+ * Copyright 2026 PC/OpenSystems LLC.
+ * Licensed under the BSD 3-Clause License.
  */
 
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
 #define WIN32_LEAN_AND_MEAN
+
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <wchar.h>
+#include <io.h>
+#include <fcntl.h>
 
 #pragma comment(lib, "advapi32.lib")
 
-#define CC_VERSION "1.2.0 (winNT-x86_64)"
-#define MAX_CMD_LEN 32768
+#define CC_VERSION L"1.3.0"
+#define CC_MAX_PATH 32768
+#define CC_RESPONSE_THRESHOLD 8000
+#define CC_INITIAL_CAPACITY 4096
 
-/* ============================================================================
- * ENUMS & FORWARD DECLARATIONS
- * ============================================================================ */
 typedef enum {
     COMPILER_AUTO,
     COMPILER_CLANG,
     COMPILER_GCC
 } CompilerPreference;
 
-/* ============================================================================
- * CLASS: CcConfig
- * Encapsulates argument parsing, wrapper options, and passthrough flags.
- * ============================================================================ */
-typedef struct CcConfig CcConfig;
-
-struct CcConfig {
-    /* Fields */
+typedef struct {
     CompilerPreference preference;
-    bool  verbose;
-    bool  show_path_only;
-    bool  dry_run;
-    char* explicit_compiler_path;
+    bool verbose;
+    bool show_path;
+    bool dry_run;
+    bool info_only;
+    wchar_t *compiler_path;
+    wchar_t **arguments;
+    size_t argument_count;
+    size_t argument_capacity;
+} CcConfig;
 
-    char** compiler_args;
-    int    arg_count;
-    int    arg_capacity;
-
-    /* Methods */
-    bool (*Parse)(CcConfig* this, int argc, char** argv);
-    void (*AddArg)(CcConfig* this, const char* arg);
-    void (*PrintHelp)(const CcConfig* this);
-    void (*PrintVersion)(const CcConfig* this);
-};
-
-static void CcConfig_AddArg(CcConfig* this, const char* arg) {
-    if (this->arg_count >= this->arg_capacity) {
-        this->arg_capacity *= 2;
-        this->compiler_args = (char**)realloc(this->compiler_args, sizeof(char*) * this->arg_capacity);
-    }
-    this->compiler_args[this->arg_count++] = _strdup(arg);
-}
-
-static void CcConfig_PrintVersion(const CcConfig* this) {
-    (void)this;
-    printf("cc wrapper version %s\n", CC_VERSION);
-    printf("Target Platform: Windows (Native Win32 Subsystem)\n");
-}
-
-static void CcConfig_PrintHelp(const CcConfig* this) {
-    (void)this;
-    printf(
-        "Usage: cc [wrapper-options] [compiler-options] files...\n\n"
-        "Description:\n"
-        "  Universal C/C++ compiler wrapper for Windows. Detects and delegates to\n"
-        "  Clang or GCC automatically, even if they are NOT in the system PATH.\n\n"
-        "Wrapper Specific Options:\n"
-        "  --cc-compiler=<target>   Select compiler backend ('clang', 'gcc', or 'auto')\n"
-        "                           Default: 'auto' (prefers Clang, falls back to GCC)\n"
-        "  --cc-show-path           Print the detected compiler binary path and exit\n"
-        "  --cc-use-path=<path>     Force use of a specific compiler binary path\n"
-        "  --cc-verbose             Print wrapper diagnostics and executed command line\n"
-        "  --cc-dry-run             Locate compiler and print command without executing\n"
-        "  --cc-help, -help         Display this comprehensive help manual and exit\n"
-        "  --cc-version             Show wrapper version information and exit\n\n"
-        "Compiler Search Locations (When not in system PATH):\n"
-        "  * Visual Studio LLVM Toolset (%%ProgramFiles%%/Microsoft Visual Studio/...)\n"
-        "  * Standalone LLVM Windows Installation (%%ProgramFiles%%/LLVM/bin)\n"
-        "  * MSYS2 Subsystems (C:\\msys64\\{clang64, ucrt64, mingw64}\\bin)\n"
-        "  * WinLibs Standalone Distributions (C:\\winlibs\\bin, C:\\mingw64\\bin)\n"
-        "  * User Scoop Shims (%%USERPROFILE%%\\scoop\\apps\\{llvm,gcc}\\current\\bin)\n"
-        "  * Chocolatey Tool Paths (%%ProgramData%%\\chocolatey\\bin)\n"
-        "  * Legacy MinGW & TDM-GCC (C:\\MinGW\\bin, C:\\TDM-GCC-64\\bin)\n"
-        "  * Windows Registry Application Paths (HKLM & HKCU)\n\n"
-        "All other options (e.g. -Wall, -O2, -I, -L, -c, -o) are forwarded directly\n"
-        "to the underlying backend compiler.\n"
+static void print_help(void) {
+    wprintf(
+        L"Usage: cc [wrapper-options] [compiler-options] files...\n\n"
+        L"Wrapper options:\n"
+        L"  --cc-compiler=auto|clang|gcc\n"
+        L"  --cc-use-path=PATH\n"
+        L"  --cc-show-path\n"
+        L"  --cc-dry-run\n"
+        L"  --cc-verbose\n"
+        L"  --cc-help, -help\n"
+        L"  --cc-version\n\n"
+        L"All other arguments are forwarded to the selected compiler.\n"
     );
 }
 
-static bool CcConfig_Parse(CcConfig* this, int argc, char** argv) {
-    for (int i = 1; i < argc; i++) {
-        char* arg = argv[i];
+static void print_version(void) {
+    wprintf(L"cc wrapper version %s\n", CC_VERSION);
+    wprintf(L"Target Platform: Windows (Native Win32 Subsystem)\n");
+}
 
-        if (strcmp(arg, "--cc-help") == 0 || strcmp(arg, "-help") == 0) {
-            this->PrintHelp(this);
-            exit(EXIT_SUCCESS);
-        } else if (strcmp(arg, "--cc-version") == 0) {
-            this->PrintVersion(this);
-            exit(EXIT_SUCCESS);
-        } else if (strcmp(arg, "--cc-verbose") == 0) {
-            this->verbose = true;
-        } else if (strcmp(arg, "--cc-show-path") == 0) {
-            this->show_path_only = true;
-        } else if (strcmp(arg, "--cc-dry-run") == 0) {
-            this->dry_run = true;
-        } else if (strncmp(arg, "--cc-compiler=", 14) == 0) {
-            char* val = arg + 14;
-            if (_stricmp(val, "clang") == 0) {
-                this->preference = COMPILER_CLANG;
-            } else if (_stricmp(val, "gcc") == 0) {
-                this->preference = COMPILER_GCC;
-            } else if (_stricmp(val, "auto") == 0) {
-                this->preference = COMPILER_AUTO;
-            } else {
-                fprintf(stderr, "cc: error: unknown compiler backend '%s'\n", val);
+static bool append_wchar(
+    wchar_t **buffer,
+    size_t *length,
+    size_t *capacity,
+    const wchar_t *value
+) {
+    size_t value_length = wcslen(value);
+    if (*length > SIZE_MAX - value_length - 1) return false;
+    size_t required = *length + value_length + 1;
+    if (required > *capacity) {
+        size_t new_capacity = *capacity ? *capacity : CC_INITIAL_CAPACITY;
+        while (new_capacity < required) {
+            if (new_capacity > SIZE_MAX / 2) return false;
+            new_capacity *= 2;
+        }
+        wchar_t *new_buffer = realloc(
+            *buffer,
+            new_capacity * sizeof(wchar_t)
+        );
+        if (!new_buffer) return false;
+        *buffer = new_buffer;
+        *capacity = new_capacity;
+    }
+    memcpy(
+        *buffer + *length,
+        value,
+        (value_length + 1) * sizeof(wchar_t)
+    );
+    *length += value_length;
+    return true;
+}
+
+static bool append_character(
+    wchar_t **buffer,
+    size_t *length,
+    size_t *capacity,
+    wchar_t character
+) {
+    wchar_t value[2] = { character, L'\0' };
+    return append_wchar(buffer, length, capacity, value);
+}
+
+static bool append_windows_argument(
+    wchar_t **buffer,
+    size_t *length,
+    size_t *capacity,
+    const wchar_t *argument
+) {
+    if (*length > 0 &&
+        !append_character(buffer, length, capacity, L' ')) {
+        return false;
+    }
+
+    bool quoted =
+        !*argument ||
+        wcschr(argument, L' ') != NULL ||
+        wcschr(argument, L'\t') != NULL ||
+        wcschr(argument, L'"') != NULL;
+    if (quoted &&
+        !append_character(buffer, length, capacity, L'"')) {
+        return false;
+    }
+
+    for (const wchar_t *cursor = argument; ; ) {
+        size_t backslashes = 0;
+        while (*cursor == L'\\') {
+            backslashes++;
+            cursor++;
+        }
+
+        if (*cursor == L'\0') {
+            size_t output = quoted ? backslashes * 2 : backslashes;
+            for (size_t i = 0; i < output; i++) {
+                if (!append_character(buffer, length, capacity, L'\\')) {
+                    return false;
+                }
+            }
+            break;
+        }
+        if (*cursor == L'"') {
+            for (size_t i = 0; i < backslashes * 2 + 1; i++) {
+                if (!append_character(buffer, length, capacity, L'\\')) {
+                    return false;
+                }
+            }
+            if (!append_character(buffer, length, capacity, L'"')) {
                 return false;
             }
-        } else if (strncmp(arg, "--cc-use-path=", 14) == 0) {
-            free(this->explicit_compiler_path);
-            this->explicit_compiler_path = _strdup(arg + 14);
         } else {
-            /* Standard compiler argument to be forwarded */
-            this->AddArg(this, arg);
+            for (size_t i = 0; i < backslashes; i++) {
+                if (!append_character(buffer, length, capacity, L'\\')) {
+                    return false;
+                }
+            }
+            if (!append_character(buffer, length, capacity, *cursor)) {
+                return false;
+            }
+        }
+        cursor++;
+    }
+
+    return !quoted ||
+        append_character(buffer, length, capacity, L'"');
+}
+
+static bool build_command_line(
+    const wchar_t *executable,
+    wchar_t **arguments,
+    size_t argument_count,
+    wchar_t **command_line
+) {
+    wchar_t *buffer = NULL;
+    size_t length = 0;
+    size_t capacity = 0;
+    if (!append_windows_argument(
+            &buffer,
+            &length,
+            &capacity,
+            executable
+        )) {
+        free(buffer);
+        return false;
+    }
+    for (size_t i = 0; i < argument_count; i++) {
+        if (!append_windows_argument(
+                &buffer,
+                &length,
+                &capacity,
+                arguments[i]
+            )) {
+            free(buffer);
+            return false;
         }
     }
+    *command_line = buffer;
     return true;
 }
 
-CcConfig* New_CcConfig(void) {
-    CcConfig* cfg = (CcConfig*)malloc(sizeof(CcConfig));
-    cfg->preference = COMPILER_AUTO;
-    cfg->verbose = false;
-    cfg->show_path_only = false;
-    cfg->dry_run = false;
-    cfg->explicit_compiler_path = NULL;
-
-    cfg->arg_count = 0;
-    cfg->arg_capacity = 32;
-    cfg->compiler_args = (char**)malloc(sizeof(char*) * cfg->arg_capacity);
-
-    cfg->Parse        = CcConfig_Parse;
-    cfg->AddArg       = CcConfig_AddArg;
-    cfg->PrintHelp    = CcConfig_PrintHelp;
-    cfg->PrintVersion = CcConfig_PrintVersion;
-    return cfg;
+static wchar_t *environment_value(const wchar_t *name) {
+    DWORD required = GetEnvironmentVariableW(name, NULL, 0);
+    if (!required) return NULL;
+    wchar_t *value = calloc(required, sizeof(wchar_t));
+    if (!value) return NULL;
+    if (!GetEnvironmentVariableW(name, value, required)) {
+        free(value);
+        return NULL;
+    }
+    return value;
 }
 
-void Delete_CcConfig(CcConfig* this) {
-    if (!this) return;
-    free(this->explicit_compiler_path);
-    for (int i = 0; i < this->arg_count; i++) {
-        free(this->compiler_args[i]);
-    }
-    free(this->compiler_args);
-    free(this);
+static bool file_exists(const wchar_t *path) {
+    DWORD attributes = GetFileAttributesW(path);
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+        !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-/* ============================================================================
- * CLASS: CompilerLocator
- * Scans directories, environments, and registry keys to locate Clang and GCC.
- * ============================================================================ */
-typedef struct CompilerLocator CompilerLocator;
-
-struct CompilerLocator {
-    /* Fields */
-    bool verbose;
-
-    /* Methods */
-    bool  (*FileExists)(const CompilerLocator* this, const char* path);
-    char* (*ProbeRegistry)(const CompilerLocator* this, HKEY rootKey, const char* subKey, const char* valName);
-    char* (*SearchPathEnv)(const CompilerLocator* this, const char* exeName);
-    char* (*FindClang)(const CompilerLocator* this);
-    char* (*FindGcc)(const CompilerLocator* this);
-    char* (*Locate)(const CompilerLocator* this, CompilerPreference pref);
-};
-
-static bool CompilerLocator_FileExists(const CompilerLocator* this, const char* path) {
-    (void)this;
-    DWORD attribs = GetFileAttributesA(path);
-    return (attribs != INVALID_FILE_ATTRIBUTES && !(attribs & FILE_ATTRIBUTE_DIRECTORY));
+static bool format_path(
+    wchar_t *buffer,
+    size_t capacity,
+    const wchar_t *root,
+    const wchar_t *suffix
+) {
+    return swprintf_s(
+        buffer,
+        capacity,
+        L"%s\\%s",
+        root,
+        suffix
+    ) >= 0;
 }
 
-/* Safe getenv: returns a newly-allocated copy (caller frees) or NULL. */
-static char* GetEnvCopy(const char* name) {
-    char* val = NULL;
-    if (_dupenv_s(&val, NULL, name) != 0) return NULL;
-    return val;
-}
-
-static char* CompilerLocator_ProbeRegistry(const CompilerLocator* this, HKEY rootKey, const char* subKey, const char* valName) {
-    (void)this;
-    HKEY hKey;
-    char buffer[MAX_PATH];
-    DWORD bufferSize = sizeof(buffer);
-
-    if (RegOpenKeyExA(rootKey, subKey, 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-        if (RegQueryValueExA(hKey, valName, NULL, NULL, (LPBYTE)buffer, &bufferSize) == ERROR_SUCCESS) {
-            RegCloseKey(hKey);
-            return _strdup(buffer);
-        }
-        RegCloseKey(hKey);
-    }
-    return NULL;
-}
-
-static char* CompilerLocator_SearchPathEnv(const CompilerLocator* this, const char* exeName) {
-    (void)this;
-    char resolved[MAX_PATH];
-    DWORD result = SearchPathA(NULL, exeName, ".exe", MAX_PATH, resolved, NULL);
-    if (result > 0 && result < MAX_PATH) {
-        return _strdup(resolved);
-    }
-    return NULL;
-}
-
-static char* CompilerLocator_FindClang(const CompilerLocator* this) {
-    /* 1. Standard PATH check */
-    char* path = this->SearchPathEnv(this, "clang");
-    if (path) return path;
-
-    /* 2. Environment Variables */
-    const char* envVars[] = { "LLVM_HOME", "CLANG_HOME", "LLVM_PATH" };
-    for (size_t i = 0; i < sizeof(envVars)/sizeof(envVars[0]); i++) {
-        char* envVal = GetEnvCopy(envVars[i]);
-        if (envVal) {
-            char candidate[MAX_PATH];
-            snprintf(candidate, sizeof(candidate), "%s\\bin\\clang.exe", envVal);
-            free(envVal);
-            if (this->FileExists(this, candidate)) return _strdup(candidate);
-        }
-    }
-
-    /* 3. Windows Registry Keys (HKLM, HKCU, and 32-bit-on-64-bit view) */
-    const struct { HKEY root; const char* sub; } regKeys[] = {
-        { HKEY_LOCAL_MACHINE, "SOFTWARE\\LLVM\\LLVM" },
-        { HKEY_CURRENT_USER,  "SOFTWARE\\LLVM\\LLVM" },
-        { HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\LLVM\\LLVM" },
-    };
-    for (size_t i = 0; i < sizeof(regKeys)/sizeof(regKeys[0]); i++) {
-        char* regPath = this->ProbeRegistry(this, regKeys[i].root, regKeys[i].sub, "");
-        if (regPath) {
-            char candidate[MAX_PATH];
-            snprintf(candidate, sizeof(candidate), "%s\\bin\\clang.exe", regPath);
-            free(regPath);
-            if (this->FileExists(this, candidate)) return _strdup(candidate);
-        }
-    }
-
-    /* 4. Common Out-of-PATH Installation Locations */
-    char progFiles[MAX_PATH], progFilesX86[MAX_PATH], userProfile[MAX_PATH];
-    GetEnvironmentVariableA("ProgramFiles", progFiles, MAX_PATH);
-    GetEnvironmentVariableA("ProgramFiles(x86)", progFilesX86, MAX_PATH);
-    GetEnvironmentVariableA("USERPROFILE", userProfile, MAX_PATH);
-
-    const char* knownTargets[12];
-    char t0[MAX_PATH], t1[MAX_PATH], t5[MAX_PATH], t7[MAX_PATH],
-         t8[MAX_PATH], t9[MAX_PATH], t10[MAX_PATH];
-    snprintf(t0,  MAX_PATH, "%s\\LLVM\\bin\\clang.exe", progFiles);
-    snprintf(t1,  MAX_PATH, "%s\\LLVM\\bin\\clang.exe", progFilesX86);
-    snprintf(t5,  MAX_PATH, "%s\\scoop\\apps\\llvm\\current\\bin\\clang.exe", userProfile);
-    snprintf(t7,  MAX_PATH, "%s\\Microsoft Visual Studio\\2022\\Community\\VC\\Tools\\Llvm\\bin\\clang.exe", progFiles);
-    snprintf(t8,  MAX_PATH, "%s\\Microsoft Visual Studio\\2022\\Professional\\VC\\Tools\\Llvm\\bin\\clang.exe", progFiles);
-    snprintf(t9,  MAX_PATH, "%s\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\Llvm\\bin\\clang.exe", progFiles);
-    snprintf(t10, MAX_PATH, "%s\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\Llvm\\bin\\clang.exe", progFiles);
-    knownTargets[0] = t0;
-    knownTargets[1] = t1;
-    knownTargets[2] = "C:\\msys64\\clang64\\bin\\clang.exe";
-    knownTargets[3] = "C:\\msys64\\ucrt64\\bin\\clang.exe";
-    knownTargets[4] = "C:\\msys64\\mingw64\\bin\\clang.exe";
-    knownTargets[5] = t5;
-    knownTargets[6] = "C:\\ProgramData\\chocolatey\\bin\\clang.exe";
-    knownTargets[7] = t7;
-    knownTargets[8] = t8;
-    knownTargets[9] = t9;
-    knownTargets[10] = t10;
-    knownTargets[11] = "C:\\mingw64\\bin\\clang.exe";
-
-    for (int i = 0; i < 12; i++) {
-        if (this->FileExists(this, knownTargets[i])) {
-            return _strdup(knownTargets[i]);
-        }
-    }
-
-    return NULL;
-}
-
-static char* CompilerLocator_FindGcc(const CompilerLocator* this) {
-    /* 1. Standard PATH check */
-    char* path = this->SearchPathEnv(this, "gcc");
-    if (path) return path;
-
-    /* 2. Environment Variables */
-    const char* envVars[] = { "MINGW_HOME", "GCC_HOME", "MSYS2_HOME" };
-    for (size_t i = 0; i < sizeof(envVars)/sizeof(envVars[0]); i++) {
-        char* envVal = GetEnvCopy(envVars[i]);
-        if (envVal) {
-            char candidate[MAX_PATH];
-            snprintf(candidate, sizeof(candidate), "%s\\bin\\gcc.exe", envVal);
-            free(envVal);
-            if (this->FileExists(this, candidate)) return _strdup(candidate);
-        }
-    }
-
-    /* 3. Common Out-of-PATH Installation Locations */
-    char userProfile[MAX_PATH];
-    GetEnvironmentVariableA("USERPROFILE", userProfile, MAX_PATH);
-
-    const char* knownTargets[10];
-    char t7[MAX_PATH], t8[MAX_PATH];
-    snprintf(t7, MAX_PATH, "%s\\scoop\\apps\\gcc\\current\\bin\\gcc.exe", userProfile);
-    snprintf(t8, MAX_PATH, "%s\\scoop\\apps\\mingw\\current\\bin\\gcc.exe", userProfile);
-    knownTargets[0] = "C:\\msys64\\ucrt64\\bin\\gcc.exe";
-    knownTargets[1] = "C:\\msys64\\mingw64\\bin\\gcc.exe";
-    knownTargets[2] = "C:\\msys64\\usr\\bin\\gcc.exe";
-    knownTargets[3] = "C:\\winlibs\\bin\\gcc.exe";
-    knownTargets[4] = "C:\\mingw64\\bin\\gcc.exe";
-    knownTargets[5] = "C:\\MinGW\\bin\\gcc.exe";
-    knownTargets[6] = "C:\\TDM-GCC-64\\bin\\gcc.exe";
-    knownTargets[7] = t7;
-    knownTargets[8] = t8;
-    knownTargets[9] = "C:\\ProgramData\\chocolatey\\bin\\gcc.exe";
-
-    for (int i = 0; i < 10; i++) {
-        if (this->FileExists(this, knownTargets[i])) {
-            return _strdup(knownTargets[i]);
-        }
-    }
-
-    return NULL;
-}
-
-static char* CompilerLocator_Locate(const CompilerLocator* this, CompilerPreference pref) {
-    char* resolved = NULL;
-
-    if (pref == COMPILER_CLANG) {
-        resolved = this->FindClang(this);
-    } else if (pref == COMPILER_GCC) {
-        resolved = this->FindGcc(this);
-    } else {
-        /* Auto mode: Prefer Clang, fallback to GCC */
-        resolved = this->FindClang(this);
-        if (!resolved) {
-            resolved = this->FindGcc(this);
-        }
-    }
-    return resolved;
-}
-
-CompilerLocator* New_CompilerLocator(bool verbose) {
-    CompilerLocator* loc = (CompilerLocator*)malloc(sizeof(CompilerLocator));
-    loc->verbose = verbose;
-
-    loc->FileExists    = CompilerLocator_FileExists;
-    loc->ProbeRegistry = CompilerLocator_ProbeRegistry;
-    loc->SearchPathEnv = CompilerLocator_SearchPathEnv;
-    loc->FindClang     = CompilerLocator_FindClang;
-    loc->FindGcc       = CompilerLocator_FindGcc;
-    loc->Locate        = CompilerLocator_Locate;
-    return loc;
-}
-
-void Delete_CompilerLocator(CompilerLocator* this) {
-    if (this) free(this);
-}
-
-/* ============================================================================
- * CLASS: ProcessRunner
- * Builds quoting-safe argument strings and spawns the Win32 compiler process.
- * ============================================================================ */
-typedef struct ProcessRunner ProcessRunner;
-
-struct ProcessRunner {
-    /* Fields */
-    const char* binary_path;
-    char**      args;
-    int         arg_count;
-    bool        verbose;
-
-    /* Methods */
-    char* (*BuildCommandLine)(const ProcessRunner* this);
-    int   (*Run)(const ProcessRunner* this);
-};
-
-/* Append a single argument to a dynamically-grown buffer with proper
- * Windows CommandLineToArgvW quoting: backslash-escape backslashes that
- * precede a quote, escape embedded quotes, and wrap in quotes when the
- * argument contains spaces, tabs, or is empty. Returns false on overflow. */
-static bool AppendArgQuoted(char** buf, size_t* len, size_t* cap, const char* arg) {
-    bool needsQuotes = (arg[0] == '\0') || strchr(arg, ' ') || strchr(arg, '\t') || strchr(arg, '"');
-
-    /* Worst case: every char needs escaping + surrounding quotes + space. */
-    size_t need = strlen(arg) * 2 + 4;
-    if (*len + need + 1 > *cap) {
-        size_t newCap = *cap;
-        while (*len + need + 1 > newCap) newCap *= 2;
-        char* nb = (char*)realloc(*buf, newCap);
-        if (!nb) return false;
-        *buf = nb;
-        *cap = newCap;
-    }
-
-    char* out = *buf + *len;
-    if (*len > 0) *out++ = ' ';           /* separator */
-    if (needsQuotes) *out++ = '"';
-
-    size_t backslashes = 0;
-    for (const char* p = arg; *p; p++) {
-        if (*p == '\\') {
-            backslashes++;
-        } else if (*p == '"') {
-            while (backslashes--) *out++ = '\\';  /* double preceding backslashes */
-            backslashes = 0;
-            *out++ = '\\';                         /* escape the quote */
-            *out++ = '"';
-        } else {
-            while (backslashes--) *out++ = '\\';  /* flush literal backslashes */
-            backslashes = 0;
-            *out++ = *p;
-        }
-    }
-    if (needsQuotes) {
-        while (backslashes--) *out++ = '\\';      /* double trailing backslashes */
-        *out++ = '"';
-    } else {
-        while (backslashes--) *out++ = '\\';      /* flush literal backslashes */
-    }
-    *out = '\0';
-    *len = (size_t)(out - *buf);
-    return true;
-}
-
-static char* ProcessRunner_BuildCommandLine(const ProcessRunner* this) {
-    size_t cap = 4096, len = 0;
-    char* cmd = (char*)malloc(cap);
-    if (!cmd) return NULL;
-    cmd[0] = '\0';
-
-    if (!AppendArgQuoted(&cmd, &len, &cap, this->binary_path)) { free(cmd); return NULL; }
-    for (int i = 0; i < this->arg_count; i++) {
-        if (!AppendArgQuoted(&cmd, &len, &cap, this->args[i])) { free(cmd); return NULL; }
-    }
-    return cmd;
-}
-
-/* Spill compiler args (not the binary path) to a response file, returning
- * a newly-allocated command line of the form: "binary" "@file". */
-static char* SpillToResponseFile(const ProcessRunner* this) {
-    char tmpPath[MAX_PATH], tmpFile[MAX_PATH];
-    if (!GetTempPathA(MAX_PATH, tmpPath)) return NULL;
-    if (!GetTempFileNameA(tmpPath, "cc", 0, tmpFile)) return NULL;
-
-    FILE* f = NULL;
-    if (fopen_s(&f, tmpFile, "w") != 0 || !f) return NULL;
-    for (int i = 0; i < this->arg_count; i++) {
-        /* Response files use the same quoting rules; write each arg quoted. */
-        fputc('"', f);
-        for (const char* p = this->args[i]; *p; p++) {
-            if (*p == '"' || *p == '\\') fputc('\\', f);
-            fputc(*p, f);
-        }
-        fputs("\" ", f);
-    }
-    fclose(f);
-
-    size_t need = strlen(this->binary_path) + strlen(tmpFile) + 8;
-    char* cmd = (char*)malloc(need);
-    if (cmd) snprintf(cmd, need, "\"%s\" @\"%s\"", this->binary_path, tmpFile);
-    return cmd;
-}
-
-static int ProcessRunner_Run(const ProcessRunner* this) {
-    char* cmdLine = this->BuildCommandLine(this);
-    if (!cmdLine) {
-        fprintf(stderr, "cc: error: failed to build command line (out of memory)\n");
-        return -1;
-    }
-
-    /* Win32 CreateProcess command-line limit is 32767 chars; spill to a
-     * response file when we approach it. */
-    if (strlen(cmdLine) > 32000) {
-        if (this->verbose) {
-            printf("[cc:info] command line too long (%zu chars), using response file\n",
-                   strlen(cmdLine));
-        }
-        free(cmdLine);
-        cmdLine = SpillToResponseFile(this);
-        if (!cmdLine) {
-            fprintf(stderr, "cc: error: command line too long and response file failed\n");
-            return -1;
-        }
-    }
-
-    if (this->verbose) {
-        printf("[cc:exec] %s\n", cmdLine);
-    }
-
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    ZeroMemory(&pi, sizeof(pi));
-
-    /* Create process inheriting current console handles (stdin/stdout/stderr) */
-    BOOL success = CreateProcessA(
+static wchar_t *search_path(const wchar_t *name) {
+    wchar_t *path = malloc(CC_MAX_PATH * sizeof(wchar_t));
+    if (!path) return NULL;
+    DWORD result = SearchPathW(
         NULL,
-        cmdLine,
+        name,
+        L".exe",
+        CC_MAX_PATH,
+        path,
+        NULL
+    );
+    if (!result || result >= CC_MAX_PATH) {
+        free(path);
+        return NULL;
+    }
+    return path;
+}
+
+static wchar_t *probe_environment_base(
+    const wchar_t *variable,
+    const wchar_t *suffix
+) {
+    wchar_t *root = environment_value(variable);
+    if (!root) return NULL;
+    wchar_t path[CC_MAX_PATH];
+    bool valid = format_path(path, _countof(path), root, suffix);
+    free(root);
+    return valid && file_exists(path) ? _wcsdup(path) : NULL;
+}
+
+static wchar_t *probe_registry(HKEY root, const wchar_t *subkey) {
+    HKEY key = NULL;
+    LRESULT result = RegOpenKeyExW(
+        root,
+        subkey,
+        0,
+        KEY_READ | KEY_WOW64_64KEY,
+        &key
+    );
+    if (result != ERROR_SUCCESS) return NULL;
+
+    DWORD required = 0;
+    result = RegQueryValueExW(
+        key,
+        L"",
+        NULL,
+        NULL,
+        NULL,
+        &required
+    );
+    wchar_t *value = result == ERROR_SUCCESS && required > sizeof(wchar_t)
+        ? calloc(required / sizeof(wchar_t) + 1, sizeof(wchar_t))
+        : NULL;
+    if (value) {
+        result = RegQueryValueExW(
+            key,
+            L"",
+            NULL,
+            NULL,
+            (LPBYTE)value,
+            &required
+        );
+        if (result != ERROR_SUCCESS) {
+            free(value);
+            value = NULL;
+        }
+    }
+    RegCloseKey(key);
+    return value;
+}
+
+static wchar_t *locate_clang(void) {
+    wchar_t *path = search_path(L"clang");
+    if (path) return path;
+
+    static const wchar_t *ENVIRONMENTS[] = {
+        L"LLVM_HOME", L"CLANG_HOME", L"LLVM_PATH", NULL
+    };
+    for (size_t i = 0; ENVIRONMENTS[i]; i++) {
+        path = probe_environment_base(ENVIRONMENTS[i], L"bin\\clang.exe");
+        if (path) return path;
+    }
+
+    static const struct {
+        HKEY root;
+        const wchar_t *key;
+    } REGISTRY_KEYS[] = {
+        { HKEY_LOCAL_MACHINE, L"SOFTWARE\\LLVM\\LLVM" },
+        { HKEY_CURRENT_USER, L"SOFTWARE\\LLVM\\LLVM" },
+        { HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\LLVM\\LLVM" }
+    };
+    for (size_t i = 0; i < ARRAYSIZE(REGISTRY_KEYS); i++) {
+        wchar_t *root = probe_registry(
+            REGISTRY_KEYS[i].root,
+            REGISTRY_KEYS[i].key
+        );
+        if (root) {
+            wchar_t candidate[CC_MAX_PATH];
+            bool valid = format_path(
+                candidate,
+                _countof(candidate),
+                root,
+                L"bin\\clang.exe"
+            );
+            free(root);
+            if (valid && file_exists(candidate)) return _wcsdup(candidate);
+        }
+    }
+
+    const wchar_t *program_files = environment_value(L"ProgramFiles");
+    const wchar_t *program_files_x86 = environment_value(L"ProgramFiles(x86)");
+    const wchar_t *profile = environment_value(L"USERPROFILE");
+    wchar_t candidates[9][CC_MAX_PATH] = {{0}};
+    if (program_files) {
+        format_path(candidates[0], CC_MAX_PATH, program_files, L"LLVM\\bin\\clang.exe");
+        format_path(
+            candidates[1],
+            CC_MAX_PATH,
+            program_files,
+            L"Microsoft Visual Studio\\2022\\Community\\VC\\Tools\\Llvm\\bin\\clang.exe"
+        );
+        format_path(
+            candidates[2],
+            CC_MAX_PATH,
+            program_files,
+            L"Microsoft Visual Studio\\2022\\Professional\\VC\\Tools\\Llvm\\bin\\clang.exe"
+        );
+        format_path(
+            candidates[3],
+            CC_MAX_PATH,
+            program_files,
+            L"Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\Llvm\\bin\\clang.exe"
+        );
+        format_path(
+            candidates[4],
+            CC_MAX_PATH,
+            program_files,
+            L"Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\Llvm\\bin\\clang.exe"
+        );
+    }
+    if (program_files_x86) {
+        format_path(
+            candidates[5],
+            CC_MAX_PATH,
+            program_files_x86,
+            L"LLVM\\bin\\clang.exe"
+        );
+    }
+    if (profile) {
+        format_path(
+            candidates[6],
+            CC_MAX_PATH,
+            profile,
+            L"scoop\\apps\\llvm\\current\\bin\\clang.exe"
+        );
+    }
+    wcscpy_s(
+        candidates[7],
+        CC_MAX_PATH,
+        L"C:\\msys64\\clang64\\bin\\clang.exe"
+    );
+    wcscpy_s(
+        candidates[8],
+        CC_MAX_PATH,
+        L"C:\\ProgramData\\chocolatey\\bin\\clang.exe"
+    );
+    free((void *)program_files);
+    free((void *)program_files_x86);
+    free((void *)profile);
+    for (size_t i = 0; i < ARRAYSIZE(candidates); i++) {
+        if (*candidates[i] && file_exists(candidates[i])) {
+            return _wcsdup(candidates[i]);
+        }
+    }
+    return NULL;
+}
+
+static wchar_t *locate_gcc(void) {
+    wchar_t *path = search_path(L"gcc");
+    if (path) return path;
+
+    static const wchar_t *ENVIRONMENTS[] = {
+        L"MINGW_HOME", L"GCC_HOME", L"MSYS2_HOME", NULL
+    };
+    for (size_t i = 0; ENVIRONMENTS[i]; i++) {
+        path = probe_environment_base(ENVIRONMENTS[i], L"bin\\gcc.exe");
+        if (path) return path;
+    }
+
+    static const wchar_t *STATIC_PATHS[] = {
+        L"C:\\msys64\\ucrt64\\bin\\gcc.exe",
+        L"C:\\msys64\\mingw64\\bin\\gcc.exe",
+        L"C:\\msys64\\usr\\bin\\gcc.exe",
+        L"C:\\winlibs\\bin\\gcc.exe",
+        L"C:\\mingw64\\bin\\gcc.exe",
+        L"C:\\MinGW\\bin\\gcc.exe",
+        L"C:\\TDM-GCC-64\\bin\\gcc.exe",
+        L"C:\\ProgramData\\chocolatey\\bin\\gcc.exe",
+        NULL
+    };
+    for (size_t i = 0; STATIC_PATHS[i]; i++) {
+        if (file_exists(STATIC_PATHS[i])) return _wcsdup(STATIC_PATHS[i]);
+    }
+
+    wchar_t *profile = environment_value(L"USERPROFILE");
+    if (profile) {
+        wchar_t candidate[CC_MAX_PATH];
+        if (format_path(
+                candidate,
+                _countof(candidate),
+                profile,
+                L"scoop\\apps\\gcc\\current\\bin\\gcc.exe"
+            ) &&
+            file_exists(candidate)) {
+            free(profile);
+            return _wcsdup(candidate);
+        }
+        if (format_path(
+                candidate,
+                _countof(candidate),
+                profile,
+                L"scoop\\apps\\mingw\\current\\bin\\gcc.exe"
+            ) &&
+            file_exists(candidate)) {
+            free(profile);
+            return _wcsdup(candidate);
+        }
+        free(profile);
+    }
+    return NULL;
+}
+
+static bool add_argument(CcConfig *config, const wchar_t *argument) {
+    if (config->argument_count == config->argument_capacity) {
+        if (config->argument_capacity > SIZE_MAX / 2 / sizeof(wchar_t *)) {
+            return false;
+        }
+        size_t capacity = config->argument_capacity * 2;
+        wchar_t **arguments = realloc(
+            config->arguments,
+            capacity * sizeof(*arguments)
+        );
+        if (!arguments) return false;
+        config->arguments = arguments;
+        config->argument_capacity = capacity;
+    }
+    wchar_t *copy = _wcsdup(argument);
+    if (!copy) return false;
+    config->arguments[config->argument_count++] = copy;
+    return true;
+}
+
+static void destroy_config(CcConfig *config) {
+    free(config->compiler_path);
+    for (size_t i = 0; i < config->argument_count; i++) {
+        free(config->arguments[i]);
+    }
+    free(config->arguments);
+}
+
+static bool initialize_config(CcConfig *config) {
+    memset(config, 0, sizeof(*config));
+    config->argument_capacity = 32;
+    config->arguments = calloc(
+        config->argument_capacity,
+        sizeof(*config->arguments)
+    );
+    return config->arguments != NULL;
+}
+
+static bool parse_arguments(
+    CcConfig *config,
+    int argc,
+    wchar_t **argv
+) {
+    for (int i = 1; i < argc; i++) {
+        const wchar_t *argument = argv[i];
+        if (wcscmp(argument, L"--cc-help") == 0 ||
+            wcscmp(argument, L"-help") == 0) {
+            print_help();
+            config->info_only = true;
+            return true;
+        }
+        if (wcscmp(argument, L"--cc-version") == 0) {
+            print_version();
+            config->info_only = true;
+            return true;
+        }
+        if (wcscmp(argument, L"--cc-show-path") == 0) {
+            config->show_path = true;
+        } else if (wcscmp(argument, L"--cc-dry-run") == 0) {
+            config->dry_run = true;
+        } else if (wcscmp(argument, L"--cc-verbose") == 0) {
+            config->verbose = true;
+        } else if (wcsncmp(argument, L"--cc-compiler=", 14) == 0) {
+            const wchar_t *value = argument + 14;
+            if (_wcsicmp(value, L"clang") == 0) config->preference = COMPILER_CLANG;
+            else if (_wcsicmp(value, L"gcc") == 0) config->preference = COMPILER_GCC;
+            else if (_wcsicmp(value, L"auto") == 0) config->preference = COMPILER_AUTO;
+            else {
+                fwprintf(stderr, L"cc: unknown compiler backend '%s'\n", value);
+                return false;
+            }
+        } else if (wcsncmp(argument, L"--cc-use-path=", 14) == 0) {
+            wchar_t *path = _wcsdup(argument + 14);
+            if (!path || !*path) {
+                free(path);
+                fwprintf(stderr, L"cc: --cc-use-path requires a nonempty path\n");
+                return false;
+            }
+            free(config->compiler_path);
+            config->compiler_path = path;
+        } else if (!add_argument(config, argument)) {
+            fwprintf(stderr, L"cc: memory allocation failure\n");
+            return false;
+        }
+    }
+    return true;
+}
+
+static wchar_t *resolve_compiler(const CcConfig *config) {
+    wchar_t *path = config->compiler_path
+        ? _wcsdup(config->compiler_path)
+        : NULL;
+    if (!path) {
+        if (config->preference == COMPILER_CLANG) path = locate_clang();
+        else if (config->preference == COMPILER_GCC) path = locate_gcc();
+        else {
+            path = locate_clang();
+            if (!path) path = locate_gcc();
+        }
+    }
+    if (!path || !file_exists(path)) {
+        free(path);
+        return NULL;
+    }
+    return path;
+}
+
+static bool response_file_supported(
+    const wchar_t *compiler,
+    const wchar_t **extension
+) {
+    const wchar_t *name = wcsrchr(compiler, L'\\');
+    name = name ? name + 1 : compiler;
+    if (_wcsicmp(name, L"clang.exe") == 0 ||
+        _wcsicmp(name, L"gcc.exe") == 0 ||
+        _wcsicmp(name, L"clang-cl.exe") == 0) {
+        *extension = L"rsp";
+        return true;
+    }
+    return false;
+}
+
+static bool write_response_argument(
+    HANDLE file,
+    const wchar_t *argument
+) {
+    size_t argument_length = wcslen(argument);
+    if (argument_length > (SIZE_MAX - 1) / 2) return false;
+    wchar_t *escaped = malloc((argument_length * 2 + 1) * sizeof(wchar_t));
+    if (!escaped) return false;
+    size_t output = 0;
+    for (const wchar_t *cursor = argument; ; ) {
+        size_t backslashes = 0;
+        while (*cursor == L'\\') {
+            backslashes++;
+            cursor++;
+        }
+        if (*cursor == L'\0') {
+            for (size_t i = 0; i < backslashes * 2; i++) {
+                escaped[output++] = L'\\';
+            }
+            break;
+        }
+        if (*cursor == L'"') {
+            for (size_t i = 0; i < backslashes * 2 + 1; i++) {
+                escaped[output++] = L'\\';
+            }
+            escaped[output++] = L'"';
+        } else {
+            for (size_t i = 0; i < backslashes; i++) {
+                escaped[output++] = L'\\';
+            }
+            escaped[output++] = *cursor;
+        }
+        cursor++;
+    }
+    escaped[output] = L'\0';
+
+    int length = WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        escaped,
+        (int)output + 1,
+        NULL,
+        0,
+        NULL,
+        NULL
+    );
+    if (length <= 1) {
+        free(escaped);
+        return length == 1;
+    }
+    char *utf8 = malloc((size_t)length);
+    if (!utf8) {
+        free(escaped);
+        return false;
+    }
+    bool success =
+        WideCharToMultiByte(
+            CP_UTF8,
+            0,
+            escaped,
+            (int)output + 1,
+            utf8,
+            length,
+            NULL,
+            NULL
+        ) == length;
+    DWORD written = 0;
+    if (success) {
+        success =
+            WriteFile(file, utf8, (DWORD)length - 1, &written, NULL) &&
+            written == (DWORD)length - 1;
+    }
+    free(utf8);
+    free(escaped);
+    return success;
+}
+
+static bool create_response_file(
+    const wchar_t *compiler,
+    wchar_t **arguments,
+    size_t argument_count,
+    wchar_t *path,
+    size_t path_capacity
+) {
+    (void)path_capacity;
+    const wchar_t *extension = NULL;
+    if (!response_file_supported(compiler, &extension)) return false;
+
+    wchar_t temp[CC_MAX_PATH];
+    if (!GetTempPathW(_countof(temp), temp) ||
+        !GetTempFileNameW(temp, L"cc", 0, path)) {
+        return false;
+    }
+    (void)extension;
+    HANDLE file = CreateFileW(
+        path,
+        GENERIC_WRITE,
+        0,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_TEMPORARY,
+        NULL
+    );
+    if (file == INVALID_HANDLE_VALUE ||
+        !SetEndOfFile(file)) {
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+        DeleteFileW(path);
+        return false;
+    }
+
+    bool success = true;
+    for (size_t i = 0; success && i < argument_count; i++) {
+        const char open_quote[] = "\"";
+        const char newline[] = "\"\n";
+        DWORD written = 0;
+        success =
+            WriteFile(file, open_quote, 1, &written, NULL) &&
+            written == 1 &&
+            write_response_argument(file, arguments[i]) &&
+            WriteFile(file, newline, 2, &written, NULL) &&
+            written == 2;
+    }
+    CloseHandle(file);
+    if (!success) {
+        DeleteFileW(path);
+        return false;
+    }
+    return true;
+}
+
+static int run_compiler(
+    const wchar_t *compiler,
+    wchar_t **arguments,
+    size_t argument_count,
+    bool verbose
+) {
+    wchar_t *command_line = NULL;
+    if (!build_command_line(
+            compiler,
+            arguments,
+            argument_count,
+            &command_line
+        )) {
+        fwprintf(stderr, L"cc: failed to build command line\n");
+        return 1;
+    }
+
+    wchar_t response_path[CC_MAX_PATH] = {0};
+    bool using_response = false;
+    if (wcslen(command_line) > CC_RESPONSE_THRESHOLD) {
+        free(command_line);
+        command_line = NULL;
+        if (!create_response_file(
+                compiler,
+                arguments,
+                argument_count,
+                response_path,
+                _countof(response_path)
+            )) {
+            fwprintf(
+                stderr,
+                L"cc: command line is too long and a response file could not be created\n"
+            );
+            return 1;
+        }
+        wchar_t response_argument[CC_MAX_PATH + 2];
+        if (swprintf_s(
+                response_argument,
+                _countof(response_argument),
+                L"@%s",
+                response_path
+            ) < 0) {
+            DeleteFileW(response_path);
+            return 1;
+        }
+        wchar_t *response_arguments[] = { response_argument };
+        if (!build_command_line(
+                compiler,
+                response_arguments,
+                1,
+                &command_line
+            )) {
+            DeleteFileW(response_path);
+            return 1;
+        }
+        using_response = true;
+    }
+
+    if (verbose) fwprintf(stdout, L"[cc:exec] %s\n", command_line);
+
+    STARTUPINFOW startup;
+    PROCESS_INFORMATION process;
+    ZeroMemory(&startup, sizeof(startup));
+    ZeroMemory(&process, sizeof(process));
+    startup.cb = sizeof(startup);
+    BOOL created = CreateProcessW(
+        NULL,
+        command_line,
         NULL,
         NULL,
         TRUE,
         0,
         NULL,
         NULL,
-        &si,
-        &pi
+        &startup,
+        &process
     );
-
-    free(cmdLine);
-
-    if (!success) {
-        fprintf(stderr, "cc: error: failed to launch process (Win32 Error: %lu)\n", GetLastError());
-        return -1;
+    DWORD create_error = GetLastError();
+    free(command_line);
+    if (!created) {
+        fwprintf(
+            stderr,
+            L"cc: failed to launch '%s' (Windows error %lu)\n",
+            compiler,
+            create_error
+        );
+        if (using_response) DeleteFileW(response_path);
+        return 1;
     }
 
-    /* Wait for child process to finish */
-    WaitForSingleObject(pi.hProcess, INFINITE);
-
-    DWORD exitCode = 0;
-    GetExitCodeProcess(pi.hProcess, &exitCode);
-
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-
-    return (int)exitCode;
-}
-
-ProcessRunner* New_ProcessRunner(const char* binary, char** args, int count, bool verbose) {
-    ProcessRunner* runner = (ProcessRunner*)malloc(sizeof(ProcessRunner));
-    runner->binary_path = binary;
-    runner->args = args;
-    runner->arg_count = count;
-    runner->verbose = verbose;
-
-    runner->BuildCommandLine = ProcessRunner_BuildCommandLine;
-    runner->Run              = ProcessRunner_Run;
-    return runner;
-}
-
-void Delete_ProcessRunner(ProcessRunner* this) {
-    if (this) free(this);
-}
-
-/* ============================================================================
- * CLASS: CcApp
- * Master controller object that links configuration, discovery, and execution.
- * ============================================================================ */
-typedef struct CcApp CcApp;
-
-struct CcApp {
-    CcConfig*        config;
-    CompilerLocator* locator;
-
-    int (*Execute)(CcApp* this);
-};
-
-static int CcApp_Execute(CcApp* this) {
-    char* targetBinary = NULL;
-
-    if (this->config->explicit_compiler_path) {
-        targetBinary = _strdup(this->config->explicit_compiler_path);
+    DWORD wait = WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    if (wait == WAIT_OBJECT_0) {
+        if (!GetExitCodeProcess(process.hProcess, &exit_code)) {
+            fwprintf(
+                stderr,
+                L"cc: could not read compiler exit status (Windows error %lu)\n",
+                GetLastError()
+            );
+            exit_code = 1;
+        }
     } else {
-        targetBinary = this->locator->Locate(this->locator, this->config->preference);
+        fwprintf(stderr, L"cc: failed while waiting for compiler\n");
     }
+    CloseHandle(process.hProcess);
+    CloseHandle(process.hThread);
+    if (using_response) DeleteFileW(response_path);
+    return (int)exit_code;
+}
 
-    if (!targetBinary) {
-        fprintf(stderr, "cc: fatal error: unable to locate Clang or GCC on this system.\n");
-        fprintf(stderr, "Try running 'cc --cc-help' or supply '--cc-use-path=<path>'.\n");
+int wmain(int argc, wchar_t **argv) {
+    CcConfig config;
+    if (!initialize_config(&config)) {
+        fwprintf(stderr, L"cc: memory allocation failure\n");
         return EXIT_FAILURE;
     }
-
-    /* Handle --cc-show-path */
-    if (this->config->show_path_only) {
-        printf("%s\n", targetBinary);
-        free(targetBinary);
+    if (!parse_arguments(&config, argc, argv)) {
+        destroy_config(&config);
+        return EXIT_FAILURE;
+    }
+    if (config.info_only) {
+        destroy_config(&config);
         return EXIT_SUCCESS;
     }
 
-    if (this->config->verbose) {
-        printf("[cc:info] Resolved Backend: %s\n", targetBinary);
+    wchar_t *compiler = resolve_compiler(&config);
+    if (!compiler) {
+        fwprintf(stderr, L"cc: unable to locate an existing Clang or GCC compiler\n");
+        fwprintf(stderr, L"Try --cc-help or --cc-use-path=PATH.\n");
+        destroy_config(&config);
+        return EXIT_FAILURE;
     }
-
-    /* Handle --cc-dry-run */
-    if (this->config->dry_run) {
-        ProcessRunner* runner = New_ProcessRunner(targetBinary, this->config->compiler_args, this->config->arg_count, false);
-        char* cmdLine = runner->BuildCommandLine(runner);
-        printf("%s\n", cmdLine);
-        free(cmdLine);
-        Delete_ProcessRunner(runner);
-        free(targetBinary);
+    if (config.show_path) {
+        wprintf(L"%s\n", compiler);
+        free(compiler);
+        destroy_config(&config);
+        return EXIT_SUCCESS;
+    }
+    if (config.verbose) fwprintf(stdout, L"[cc:info] resolved backend: %s\n", compiler);
+    if (config.dry_run) {
+        wchar_t *command_line = NULL;
+        if (!build_command_line(
+                compiler,
+                config.arguments,
+                config.argument_count,
+                &command_line
+            )) {
+            free(compiler);
+            destroy_config(&config);
+            return EXIT_FAILURE;
+        }
+        wprintf(L"%s\n", command_line);
+        free(command_line);
+        free(compiler);
+        destroy_config(&config);
         return EXIT_SUCCESS;
     }
 
-    /* Dispatch to compiler */
-    ProcessRunner* runner = New_ProcessRunner(
-        targetBinary,
-        this->config->compiler_args,
-        this->config->arg_count,
-        this->config->verbose
+    int result = run_compiler(
+        compiler,
+        config.arguments,
+        config.argument_count,
+        config.verbose
     );
-
-    int exitCode = runner->Run(runner);
-
-    Delete_ProcessRunner(runner);
-    free(targetBinary);
-
-    return exitCode;
-}
-
-CcApp* New_CcApp(CcConfig* config) {
-    CcApp* app = (CcApp*)malloc(sizeof(CcApp));
-    app->config = config;
-    app->locator = New_CompilerLocator(config->verbose);
-    app->Execute = CcApp_Execute;
-    return app;
-}
-
-void Delete_CcApp(CcApp* this) {
-    if (!this) return;
-    Delete_CompilerLocator(this->locator);
-    free(this);
-}
-
-/* ============================================================================
- * MAIN ENTRY POINT
- * ============================================================================ */
-int main(int argc, char** argv) {
-    CcConfig* config = New_CcConfig();
-    if (!config->Parse(config, argc, argv)) {
-        Delete_CcConfig(config);
-        return EXIT_FAILURE;
-    }
-
-    CcApp* app = New_CcApp(config);
-    int exitCode = app->Execute(app);
-
-    Delete_CcApp(app);
-    Delete_CcConfig(config);
-
-    return exitCode;
+    free(compiler);
+    destroy_config(&config);
+    return result;
 }

@@ -1,0 +1,5 @@
+rpmbuild
+--------
+- Validate required spec metadata, reject unsupported directives, and parse dependency constraints strictly.
+- Harden BUILDROOT file checks, digest failures, CPIO size limits, and atomic package publication.
+- Add end-to-end spec and RPM package fixture tests and test automation for available build scripts.

@@ -1,6 +1,7 @@
 #include "base64_codec.hpp"
 #include "dependency.hpp"
 #include "file_record.hpp"
+#include "persistent_wal_journal.hpp"
 #include "rpm_database.hpp"
 #include "rpm_metadata.hpp"
 
@@ -141,43 +142,73 @@ void RpmDatabase::load() {
         }
     }
 
-void RpmDatabase::save() {
-        fs::path tmp = manifestPath.string() + ".tmp";
-        std::ofstream file(tmp, std::ios::trunc);
+bool RpmDatabase::save(PersistentWalJournal* journal) {
+        std::ostringstream content;
         for (const auto& [name, pkg] : packages) {
-            file << "PKG_START\n";
-            file << "name=" << pkg.name << "\n";
-            file << "version=" << pkg.version << "\n";
-            file << "release=" << pkg.release << "\n";
-            file << "epoch=" << pkg.epoch << "\n";
-            file << "arch=" << pkg.arch << "\n";
-            file << "summary=" << base64Encode(pkg.summary) << "\n";
-            file << "description=" << base64Encode(pkg.description) << "\n";
-            file << "vendor=" << base64Encode(pkg.vendor) << "\n";
-            file << "license=" << pkg.license << "\n";
-            file << "group=" << pkg.group << "\n";
-            file << "url=" << pkg.url << "\n";
-            file << "os=" << pkg.os << "\n";
-            file << "prein=" << base64Encode(pkg.preInScript) << "\n";
-            file << "postin=" << base64Encode(pkg.postInScript) << "\n";
-            file << "preun=" << base64Encode(pkg.preUnScript) << "\n";
-            file << "postun=" << base64Encode(pkg.postUnScript) << "\n";
-            file << "size=" << pkg.size << "\n";
-            file << "buildtime=" << pkg.buildTime << "\n";
+            content << "PKG_START\n";
+            content << "name=" << pkg.name << "\n";
+            content << "version=" << pkg.version << "\n";
+            content << "release=" << pkg.release << "\n";
+            content << "epoch=" << pkg.epoch << "\n";
+            content << "arch=" << pkg.arch << "\n";
+            content << "summary=" << base64Encode(pkg.summary) << "\n";
+            content << "description=" << base64Encode(pkg.description) << "\n";
+            content << "vendor=" << base64Encode(pkg.vendor) << "\n";
+            content << "license=" << pkg.license << "\n";
+            content << "group=" << pkg.group << "\n";
+            content << "url=" << pkg.url << "\n";
+            content << "os=" << pkg.os << "\n";
+            content << "prein=" << base64Encode(pkg.preInScript) << "\n";
+            content << "postin=" << base64Encode(pkg.postInScript) << "\n";
+            content << "preun=" << base64Encode(pkg.preUnScript) << "\n";
+            content << "postun=" << base64Encode(pkg.postUnScript) << "\n";
+            content << "size=" << pkg.size << "\n";
+            content << "buildtime=" << pkg.buildTime << "\n";
 
             for (const auto& f : pkg.files) {
-                file << "file=" << f.path << "|" << f.sha256 << "|" << f.size << "|" << f.mode << "\n";
+                content << "file=" << f.path << "|" << f.sha256 << "|" << f.size << "|" << f.mode << "\n";
             }
             for (const auto& req : pkg.requirements) {
-                file << "require=" << req.name << "|" << req.version << "|" << req.flags << "\n";
+                content << "require=" << req.name << "|" << req.version << "|" << req.flags << "\n";
             }
             for (const auto& prov : pkg.provides) {
-                file << "provide=" << prov.name << "|" << prov.version << "|" << prov.flags << "\n";
+                content << "provide=" << prov.name << "|" << prov.version << "|" << prov.flags << "\n";
             }
-            file << "PKG_END\n";
+            content << "PKG_END\n";
         }
-        file.close();
-        MoveFileExW(tmp.c_str(), manifestPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        if (!content.good()) return false;
+        std::string serialized = content.str();
+        std::vector<char> data(serialized.begin(), serialized.end());
+        if (journal) {
+            return journal->safeWrite(manifestPath, data, 0644);
+        }
+
+        std::error_code ec;
+        fs::create_directories(dbDir, ec);
+        if (ec) return false;
+        fs::path tmp = manifestPath;
+        tmp += L".tmp-" + std::to_wstring(GetCurrentProcessId());
+        HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        size_t offset = 0;
+        bool ok = true;
+        while (offset < data.size()) {
+            DWORD chunk = static_cast<DWORD>(std::min<size_t>(data.size() - offset, MAXDWORD));
+            DWORD written = 0;
+            if (!WriteFile(file, data.data() + offset, chunk, &written, NULL) || written != chunk) {
+                ok = false;
+                break;
+            }
+            offset += written;
+        }
+        if (ok) ok = FlushFileBuffers(file) != FALSE;
+        CloseHandle(file);
+        if (!ok || !MoveFileExW(tmp.c_str(), manifestPath.c_str(),
+                                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(tmp.c_str());
+            return false;
+        }
+        return true;
     }
 
 bool RpmDatabase::isInstalled(const std::string& name) { return find(name) != nullptr; }
@@ -199,13 +230,28 @@ RpmMetadata* RpmDatabase::find(const std::string& name) {
 
 const std::map<std::string, RpmMetadata>& RpmDatabase::all() const { return packages; }
 
-void RpmDatabase::add(const RpmMetadata& pkg) { packages[pkg.name] = pkg; save(); }
+bool RpmDatabase::add(const RpmMetadata& pkg, PersistentWalJournal* journal) {
+        auto previous = packages.find(pkg.name);
+        bool hadPrevious = previous != packages.end();
+        RpmMetadata old;
+        if (hadPrevious) old = previous->second;
+        packages[pkg.name] = pkg;
+        if (save(journal)) return true;
+        if (hadPrevious) packages[pkg.name] = std::move(old);
+        else packages.erase(pkg.name);
+        return false;
+    }
 
-bool RpmDatabase::erase(const std::string& name) {
+bool RpmDatabase::erase(const std::string& name, PersistentWalJournal* journal) {
         RpmMetadata* found = find(name);
         if (found) {
             std::string actualName = found->name;
-            if (packages.erase(actualName) > 0) { save(); return true; }
+            auto it = packages.find(actualName);
+            if (it == packages.end()) return false;
+            RpmMetadata old = it->second;
+            packages.erase(it);
+            if (save(journal)) return true;
+            packages[actualName] = std::move(old);
         }
         return false;
     }

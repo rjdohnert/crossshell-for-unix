@@ -16,10 +16,10 @@ fi
 
 echo "[grep] Compiling with clang++..."
 if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" || "$OSTYPE" == "win32" ]]; then
-    clang++ -std=c++17 -O2 grep.cpp grep_utils.cpp grep_json.cpp grep_options.cpp grep_evaluator.cpp grep_search.cpp grep_pipeline.cpp grep_app.cpp -lwbemuuid -lole32 -loleaut32 -ladvapi32 -Wl,/subsystem:console -o grep.exe
+    clang++ -std=c++17 -O2 grep.cpp grep_utils.cpp grep_json.cpp grep_options.cpp grep_evaluator.cpp grep_search.cpp grep_pcre.cpp grep_pipeline.cpp grep_app.cpp -lwbemuuid -lole32 -loleaut32 -ladvapi32 -Wl,/subsystem:console -o grep.exe
     TARGET="grep.exe"
 else
-    clang++ -std=c++17 -O2 grep.cpp grep_utils.cpp grep_json.cpp grep_options.cpp grep_evaluator.cpp grep_search.cpp grep_pipeline.cpp grep_app.cpp -o grep
+    clang++ -std=c++17 -O2 grep.cpp grep_utils.cpp grep_json.cpp grep_options.cpp grep_evaluator.cpp grep_search.cpp grep_pcre.cpp grep_pipeline.cpp grep_app.cpp -o grep
     TARGET="grep"
 fi
 

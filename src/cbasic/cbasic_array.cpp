@@ -2,6 +2,8 @@
 #include <limits>
 #include <new>
 
+static constexpr size_t kMaxArrayElements = 10000000; // 10 million elements DoS guard
+
 bool flattenArrayIndexChecked(
     const ArrayData& arr,
     const std::vector<int>& indices,
@@ -57,8 +59,9 @@ bool makeArrayFromUpperBoundsChecked(
                 errorOut = "Array upper bound is invalid";
                 return false;
             }
-            if (total > (std::numeric_limits<size_t>::max() / static_cast<size_t>(extent))) {
-                errorOut = "Array is too large";
+            if (total > (std::numeric_limits<size_t>::max() / static_cast<size_t>(extent)) ||
+                (total * static_cast<size_t>(extent)) > kMaxArrayElements) {
+                errorOut = "Array size exceeds maximum permitted elements (10,000,000)";
                 return false;
             }
             outArr.extents.push_back(extent);
@@ -97,4 +100,35 @@ bool makeImplicitArrayChecked(
         return false;
     }
     return true;
+}
+
+bool redimArrayChecked(
+    ArrayData& arr,
+    const std::vector<int>& upperBounds,
+    int optionBase,
+    bool preserve,
+    std::string& errorOut)
+{
+    ArrayData newArr;
+    if (!makeArrayFromUpperBoundsChecked(upperBounds, optionBase, newArr, errorOut)) {
+        return false;
+    }
+    if (preserve && !arr.data.empty()) {
+        size_t copyCount = std::min(arr.data.size(), newArr.data.size());
+        for (size_t i = 0; i < copyCount; ++i) {
+            newArr.data[i] = arr.data[i];
+        }
+    }
+    arr = std::move(newArr);
+    return true;
+}
+
+int getArrayLBound(const ArrayData& arr, int dim1Based, int optionBase) {
+    if (dim1Based < 1 || dim1Based > static_cast<int>(arr.extents.size())) return optionBase;
+    return optionBase;
+}
+
+int getArrayUBound(const ArrayData& arr, int dim1Based, int optionBase) {
+    if (dim1Based < 1 || dim1Based > static_cast<int>(arr.extents.size())) return -1;
+    return optionBase + arr.extents[dim1Based - 1] - 1;
 }

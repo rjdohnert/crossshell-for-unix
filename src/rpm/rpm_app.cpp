@@ -12,6 +12,12 @@
 #include "security_engine.hpp"
 
 namespace {
+void rollbackJournal(PersistentWalJournal& journal) {
+    if (!journal.rollback()) {
+        std::cerr << "warning: rollback is incomplete; the transaction journal was retained for recovery\n";
+    }
+}
+
 bool matchFilePath(const std::string& recordedPath, const std::string& queryPath) {
     if (recordedPath.empty() || queryPath.empty()) return false;
 
@@ -54,8 +60,6 @@ bool matchFilePath(const std::string& recordedPath, const std::string& queryPath
 }
 
 int runRpm(int argc, char* argv[]) {
-    PersistentWalJournal::recoverInterruptedTransactions();
-
     if (argc <= 1) {
         std::cerr << "rpm: no operation specified\nTry 'rpm --help' for more information.\n";
         return 1;
@@ -154,6 +158,7 @@ int runRpm(int argc, char* argv[]) {
         opQuery = true;
     }
 
+    PersistentWalJournal::recoverInterruptedTransactions(targetRoot);
     RpmDatabase db(targetRoot);
 
     // ========================================================================
@@ -352,11 +357,16 @@ int runRpm(int argc, char* argv[]) {
                 }
 
                 PersistentWalJournal journal(targetRoot);
+                if (!journal.isReady()) {
+                    std::cerr << "error: failed to initialize transaction journal\n";
+                    db.unlock();
+                    return 1;
+                }
 
                 if (!optNoScripts && !pkg.meta.preInScript.empty()) {
                     if (!ScriptletRunner::execute(pkg.meta.preInScript, "prein")) {
                         std::cerr << "error: %prein scriptlet failed.\n";
-                        journal.rollback();
+                        rollbackJournal(journal);
                         db.unlock();
                         return 1;
                     }
@@ -365,7 +375,7 @@ int runRpm(int argc, char* argv[]) {
                 std::vector<FileRecord> extractedFiles;
                 if (!ArchiveExtractionEngine::extract(rpmFilePath, pkg.payloadOffset, targetRoot, journal, extractedFiles, pkg.meta.files)) {
                     std::cerr << "error: archive extraction failed for " << rpmFilePath << "\n";
-                    journal.rollback();
+                    rollbackJournal(journal);
                     db.unlock();
                     return 1;
                 }
@@ -374,7 +384,7 @@ int runRpm(int argc, char* argv[]) {
                 if (!optNoScripts && !pkg.meta.postInScript.empty()) {
                     if (!ScriptletRunner::execute(pkg.meta.postInScript, "postin")) {
                         std::cerr << "error: %postin scriptlet failed. Rolling back transaction.\n";
-                        journal.rollback();
+                        rollbackJournal(journal);
                         db.unlock();
                         return 1;
                     }
@@ -389,8 +399,12 @@ int runRpm(int argc, char* argv[]) {
                     for (const auto& f : pkg.meta.files) newPaths.insert(f.path);
                     for (const auto& f : oldPkg->files) {
                         if (newPaths.count(f.path) == 0) {
-                            std::error_code ec;
-                            fs::remove(f.path, ec);
+                            if (!journal.safeDelete(f.path)) {
+                                std::cerr << "error: failed to remove obsolete file " << f.path << "\n";
+                                rollbackJournal(journal);
+                                db.unlock();
+                                return 1;
+                            }
                         }
                     }
                     if (!optNoScripts && !oldPkg->postUnScript.empty()) {
@@ -398,8 +412,17 @@ int runRpm(int argc, char* argv[]) {
                     }
                 }
 
-                journal.commit();
-                db.add(pkg.meta);
+                if (!db.add(pkg.meta, &journal)) {
+                    std::cerr << "error: failed to persist package database; rolling back transaction\n";
+                    rollbackJournal(journal);
+                    db.unlock();
+                    return 1;
+                }
+                if (!journal.commit()) {
+                    std::cerr << "error: transaction commit could not be confirmed; journal recovery will resolve it\n";
+                    db.unlock();
+                    return 1;
+                }
 
                 if (optHash) {
                     printProgress(pkg.meta.name);
@@ -429,20 +452,40 @@ int runRpm(int argc, char* argv[]) {
                     return 1;
                 }
 
+                PersistentWalJournal journal(targetRoot);
+                if (!journal.isReady()) {
+                    std::cerr << "error: failed to initialize transaction journal\n";
+                    db.unlock();
+                    return 1;
+                }
                 if (!optNoScripts && !found->preUnScript.empty()) {
                     ScriptletRunner::execute(found->preUnScript, "preun");
                 }
 
                 for (const auto& fileRec : found->files) {
-                    std::error_code ec;
-                    fs::remove(fileRec.path, ec);
+                    if (!journal.safeDelete(fileRec.path)) {
+                        std::cerr << "error: failed to remove package file " << fileRec.path << "\n";
+                        rollbackJournal(journal);
+                        db.unlock();
+                        return 1;
+                    }
                 }
 
                 if (!optNoScripts && !found->postUnScript.empty()) {
                     ScriptletRunner::execute(found->postUnScript, "postun");
                 }
 
-                db.erase(canonicalName);
+                if (!db.erase(canonicalName, &journal)) {
+                    std::cerr << "error: failed to persist package database; rolling back transaction\n";
+                    rollbackJournal(journal);
+                    db.unlock();
+                    return 1;
+                }
+                if (!journal.commit()) {
+                    std::cerr << "error: transaction commit could not be confirmed; journal recovery will resolve it\n";
+                    db.unlock();
+                    return 1;
+                }
                 if (optVerbose) std::cout << "Erased: " << canonicalName << "\n";
             }
         }

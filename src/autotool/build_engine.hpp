@@ -47,7 +47,7 @@ struct BuildTarget {
     std::string output_dir = "bin";
 };
 
-void run_native_build(const std::vector<std::string>& args);
+int run_native_build(const std::vector<std::string>& args);
 
 } // namespace BuildModule
 

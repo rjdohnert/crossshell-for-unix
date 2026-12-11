@@ -49,7 +49,7 @@ struct AutomakeProject {
     std::vector<std::string> raw_rules;
 };
 
-void run_automake(const std::vector<std::string>& args);
+int run_automake(const std::vector<std::string>& args);
 
 } // namespace AutomakeModule
 

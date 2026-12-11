@@ -28,11 +28,21 @@ Levels `-2`, `-3`, and `-4` receive the AppContainer `internetClient`, `internet
 ## Output behavior
 Level `-1` and `-2` discard sandbox changes after execution. Level `-3` presents detected changes for confirmation. Level `-4` preserves the temporary workspace path after execution.
 
+Each sandbox run uses its own AppContainer SID. The workspace DACL grants access only to that SID, the launching user, and SYSTEM, and the workspace receives a low-integrity label so sandboxed processes can write their own staged files. ACL or label setup failures abort execution.
+
+Staging skips symbolic links, junctions, and other reparse points rather than following them. During `-3` commits, conexec rejects reparse-point destinations, validates path components, and holds destination directories open while copying through no-follow file handles to a temporary file before atomic replacement. Copy failures are reported, produce a nonzero result, and leave the staged workspace available for recovery.
+
 ## Process cleanup
 Sandboxed processes are assigned to a Windows job object. On shutdown, the job is terminated and drained by polling its active-process count before the AppContainer profile and workspace are removed.
 
 ## Exit status
-Returns the target command's exit code on normal completion and `1` when setup, process creation, job assignment, or security initialization fails.
+Returns the target command's exit code on normal completion and `1` when setup, process creation, job assignment, security initialization, or output commit fails.
+
+## Tests
+Run the Windows security and integration tests with:
+```powershell
+.\src\conexec\test.ps1
+```
 
 ## Windows notes
 This is a Windows-native utility using AppContainer profiles, security capabilities, ACLs, temporary directories, and job objects. The isolation boundary does not protect against a Windows kernel or sandbox-escape vulnerability.

@@ -1,0 +1,17 @@
+CrossShell cat Changelog
+========================
+
+1.1.0 - 2026-12-05
+-------------------
+
+- Reworked option storage and parsing to remove unnecessary object-style
+  indirection.
+- Added the documented -r blank-line squeezing behavior.
+- Changed -s to documented silent file-open error handling.
+- Implemented --json line-delimited structured output with byte-safe escaping.
+- Added checked allocation, file growth, duplicate-string, and resize paths.
+- Added read, write, flush, close, and binary-mode error handling.
+- Corrected --help and --version behavior when they follow file operands.
+- Corrected --version license text to BSD 3-Clause.
+- Added an automated PowerShell regression suite for binary I/O, formatting,
+  JSON escaping, option behavior, and failure exit statuses.

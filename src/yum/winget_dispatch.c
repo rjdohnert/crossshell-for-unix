@@ -57,11 +57,17 @@ int ExecuteWinget(const YumContext* ctx, const wchar_t* const args[], size_t arg
     bool found = ResolveWingetPath(wingetExe, MAX_PATH);
 
     wchar_t cmdLine[MAX_CMDLINE] = { 0 };
-    AppendEscapedArgument(cmdLine, MAX_CMDLINE, wingetExe);
+    if (!AppendEscapedArgument(cmdLine, MAX_CMDLINE, wingetExe)) {
+        fwprintf(stderr, L"Error: Command line exceeds the maximum supported length.\n");
+        return 1;
+    }
 
     for (size_t i = 0; i < argCount; ++i) {
         if (args[i] && args[i][0] != L'\0') {
-            AppendEscapedArgument(cmdLine, MAX_CMDLINE, args[i]);
+            if (!AppendEscapedArgument(cmdLine, MAX_CMDLINE, args[i])) {
+                fwprintf(stderr, L"Error: Command line exceeds the maximum supported length.\n");
+                return 1;
+            }
         }
     }
 
@@ -87,10 +93,27 @@ int ExecuteWinget(const YumContext* ctx, const wchar_t* const args[], size_t arg
         return (int)err;
     }
 
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD waitResult = WaitForSingleObject(pi.hProcess, INFINITE);
+    if (waitResult != WAIT_OBJECT_0) {
+        DWORD err = (waitResult == WAIT_FAILED) ? GetLastError() : 0;
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        if (waitResult == WAIT_FAILED) {
+            fwprintf(stderr, L"Error: Failed while waiting for winget.exe (Win32 Error: %lu)\n", err);
+            return (int)(err ? err : 1);
+        }
+        fwprintf(stderr, L"Error: Unexpected wait result for winget.exe (%lu)\n", waitResult);
+        return 1;
+    }
 
-    DWORD exitCode = 0;
-    GetExitCodeProcess(pi.hProcess, &exitCode);
+    DWORD exitCode;
+    if (!GetExitCodeProcess(pi.hProcess, &exitCode)) {
+        DWORD err = GetLastError();
+        fwprintf(stderr, L"Error: Failed to retrieve winget.exe exit code (Win32 Error: %lu)\n", err);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        return (int)(err ? err : 1);
+    }
 
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);

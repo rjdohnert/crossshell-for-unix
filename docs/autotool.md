@@ -155,7 +155,6 @@ autotool build [flags]
 - -j N, --jobs=N: worker count
 - -c, --clean: remove output artifacts first
 - -v, --verbose: print resolved compile/link commands
-- -f, --file=SPEC: compatibility/custom spec flag
 - -h, --help: show build help
 
 ### Build Behavior
@@ -163,6 +162,14 @@ autotool build [flags]
 - Detects compiler family (MSVC, GCC, Clang, XLC).
 - Scans current directory for .c and .cpp files.
 - Uses timestamp-based incremental compilation.
+- Rejects invalid worker counts and unknown flags; object filenames include a
+  stable source-path hash to avoid collisions.
+- Runs compiler executables with structured arguments rather than through a
+  command shell.
+- Autoconf probes and libtool compile/link commands also use structured
+  arguments; quoted compiler flags are split without shell expansion.
+- Falls back to Clang++ or GCC if MSVC environment initialization fails and an
+  alternative compiler is available.
 
 ## Subcommand: port
 
@@ -188,11 +195,26 @@ autotool port [flags] [source_dir]
 - enters MSYS2 login shell
 - runs autoreconf (optional), configure, and make -j4
 - scans built executables for imported DLLs and bundles missing runtime DLLs
+- rejects unsupported subsystem names and returns failure when the build or
+  dependency-copy phase fails
 
 ## Exit behavior
 
-- Returns success on completed subcommands.
-- Returns failure for unknown subcommands, missing required mode/switch values, or command execution failures.
+- Returns the selected subcommand's status, so failures are visible to scripts.
+- Returns failure for unknown commands/help topics, missing inputs, invalid
+  build options, filesystem failures, or command execution failures.
+
+## Testing
+
+Run the autotool regression suite, which builds and installs the executable in
+`bin\autotool.exe` before testing. It covers quoted compiler include paths,
+libtool paths with spaces, and malformed compiler flag quoting:
+
+```powershell
+.\src\autotool\test.ps1
+```
+
+Use `-SkipBuild` to test an existing `bin\autotool.exe`.
 
 ## Examples
 

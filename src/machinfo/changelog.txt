@@ -1,0 +1,32 @@
+================================================================================
+machinfo - Change Log
+================================================================================
+
+--------------------------------------------------------------------------------
+2026-12-03
+--------------------------------------------------------------------------------
+
+1.5.0 - BUG FIXES AND HARDENING
+-------------------------------
+* Structured Output:
+  - CSV values now use RFC-compatible doubled-quote escaping.
+  - CSV emits one consistent document whose summary and NIC rows share a schema.
+  - JSON and CSV include all collected OS, system, memory, TPM, and network fields.
+  - Output includes explicit memory and network collection-availability flags.
+
+* Data Collection:
+  - OS configuration reflects the actual installation and domain-join state.
+  - Older Windows releases fall back to the ReleaseId registry value.
+  - Failed collection attempts now emit warnings and return a failure exit code.
+  - Missing registry and system values are reported as N/A instead of blank data.
+
+* CLI and Initialization:
+  - Invalid command-line arguments return exit code 2.
+  - Virtual-terminal setup is treated as successful only when console mode changes.
+  - Partial object-allocation failures are cleaned up safely.
+
+* Build and Tests:
+  - Both build entry points link the NetAPI library used for domain-join detection.
+  - MSVC builds now initialize the Visual Studio compiler, CRT, and SDK environment
+    automatically, fixing failures resolving stdarg.h from windows.h.
+  - Added escaping, JSON, CSV, TPM-only, version, and exit-code regression tests.

@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <cstdlib>
 
 namespace fs = std::filesystem;
 using std::string;
@@ -56,56 +57,84 @@ using std::ios;
 namespace AutoconfModule {
 
 class ProbeEngine {
-    string compiler;
+    string compiler_executable;
+    vector<string> compiler_prefix_args;
     string cflags;
     ofstream log;
 
-    static bool is_msvc_like(const string& value) {
-        string lower = value;
+    bool is_msvc_like() const {
+        string lower = fs::path(compiler_executable).filename().string();
         std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
             return static_cast<char>(tolower(c));
         });
-        return lower.find("cl") != string::npos || lower.find("clang-cl") != string::npos;
+        return lower == "cl" || lower == "cl.exe" ||
+               lower == "clang-cl" || lower == "clang-cl.exe";
     }
 
     string probe_obj_path() const {
-        return is_msvc_like(compiler) ? "conftest.obj" : "conftest.o";
+        return is_msvc_like() ? "conftest.obj" : "conftest.o";
     }
 
-    string build_probe_command(const string& obj_path) const {
-        string cmd = shell_quote(compiler);
-        if (!cflags.empty()) {
-            cmd += " " + cflags;
+    bool compiler_args(vector<string>& args) const {
+        args = compiler_prefix_args;
+        vector<string> parsed_flags;
+        if (!split_command_args(cflags, parsed_flags)) return false;
+        args.insert(args.end(), parsed_flags.begin(), parsed_flags.end());
+        return true;
+    }
+
+    int run_compiler(const vector<string>& args, string& output) const {
+        if (compiler_executable.empty()) return -1;
+        return run_cmd_argv(compiler_executable, args, output);
+    }
+
+    bool write_probe_source(const string& source) {
+        ofstream out("conftest.c");
+        if (!out) return false;
+        out << source;
+        out.close();
+        return static_cast<bool>(out);
+    }
+
+    void log_probe_result(const string& output, int status) {
+        if (log) {
+            log << "Compiler Output:\n" << output
+                << "\nExit Code: " << status << "\n";
         }
-        if (is_msvc_like(compiler)) {
-            cmd += " /c conftest.c /Fo" + shell_quote(obj_path);
-        } else {
-            cmd += " -c conftest.c -o " + shell_quote(obj_path);
-        }
-        return cmd + " >conftest.out 2>&1";
     }
 
 public:
-    ProbeEngine(const string& comp, const string& flags, const string& log_file) : compiler(comp), cflags(flags) {
+    ProbeEngine(const string& comp, const string& flags, const string& log_file) : cflags(flags) {
+        vector<string> compiler_tokens;
+        std::error_code ec;
+        if (fs::is_regular_file(comp, ec) && !ec) {
+            compiler_executable = comp;
+        } else if (split_command_args(comp, compiler_tokens) && !compiler_tokens.empty()) {
+            compiler_executable = compiler_tokens.front();
+            compiler_prefix_args.assign(compiler_tokens.begin() + 1, compiler_tokens.end());
+        }
         log.open(log_file, ios::app);
     }
 
     bool compile_check(const string& src) {
-        ofstream out("conftest.c");
-        out << src;
-        out.close();
+        if (!write_probe_source(src)) return false;
 
         string obj_path = probe_obj_path();
-        string cmd = build_probe_command(obj_path);
+        vector<string> args;
         string output;
-        int res = run_cmd(cmd, output);
-
-        ifstream err("conftest.out");
-        log << "Compiler Output:\n" << err.rdbuf() << "\nExit Code: " << res << "\n";
+        int res = EXIT_FAILURE;
+        if (compiler_args(args)) {
+            if (is_msvc_like()) {
+                args.insert(args.end(), {"/c", "conftest.c", "/Fo" + obj_path});
+            } else {
+                args.insert(args.end(), {"-c", "conftest.c", "-o", obj_path});
+            }
+            res = run_compiler(args, output);
+        }
+        log_probe_result(output, res);
 
         fs::remove("conftest.c");
         fs::remove(obj_path);
-        fs::remove("conftest.out");
         return (res == 0);
     }
 
@@ -124,29 +153,26 @@ public:
             "extern int " + symbol + "();\n"
             "int main() { return " + symbol + "(); }\n";
 
-        ofstream out("conftest.c");
-        out << src;
-        out.close();
+        if (!write_probe_source(src)) return false;
 
-        string exe_path = is_msvc_like(compiler) ? "conftest.exe" : "conftest";
-        string cmd = shell_quote(compiler);
-        if (!cflags.empty()) cmd += " " + cflags;
-        if (is_msvc_like(compiler)) {
-            cmd += " conftest.c /Fe" + shell_quote(exe_path);
-            if (!lib.empty()) cmd += " " + shell_quote(lib + ".lib");
-        } else {
-            cmd += " conftest.c -o " + shell_quote(exe_path);
-            if (!lib.empty()) cmd += " -l" + lib;
-        }
-        cmd += " >conftest.out 2>&1";
-
+        string exe_path = is_msvc_like() ? "conftest.exe" : "conftest";
+        vector<string> args;
         string output;
-        int res = run_cmd(cmd, output);
+        int res = EXIT_FAILURE;
+        if (compiler_args(args)) {
+            if (is_msvc_like()) {
+                args.insert(args.end(), {"conftest.c", "/Fe" + exe_path});
+                if (!lib.empty()) args.push_back(lib + ".lib");
+            } else {
+                args.insert(args.end(), {"conftest.c", "-o", exe_path});
+                if (!lib.empty()) args.push_back("-l" + lib);
+            }
+            res = run_compiler(args, output);
+        }
 
         fs::remove("conftest.c");
         fs::remove(exe_path);
-        fs::remove("conftest.out");
-        if (is_msvc_like(compiler)) fs::remove("conftest.obj");
+        if (is_msvc_like()) fs::remove("conftest.obj");
         return (res == 0);
     }
 
@@ -158,36 +184,32 @@ public:
             "typedef " + type_name + " test_type;\n"
             "int main() { printf(\"%d\", (int)sizeof(test_type)); return 0; }\n";
 
-        ofstream out("conftest.c");
-        out << src;
-        out.close();
+        if (!write_probe_source(src)) return -1;
 
-        string exe_path = is_msvc_like(compiler) ? "conftest.exe" : "conftest";
-        string cmd = shell_quote(compiler);
-        if (!cflags.empty()) cmd += " " + cflags;
-        if (is_msvc_like(compiler)) {
-            cmd += " conftest.c /Fe" + shell_quote(exe_path);
-        } else {
-            cmd += " conftest.c -o " + shell_quote(exe_path);
-        }
-        cmd += " >conftest.out 2>&1";
-
+        string exe_path = is_msvc_like() ? "conftest.exe" : "conftest";
+        vector<string> args;
         string buildOutput;
-        int buildRes = run_cmd(cmd, buildOutput);
+        int buildRes = EXIT_FAILURE;
+        if (compiler_args(args)) {
+            if (is_msvc_like()) {
+                args.insert(args.end(), {"conftest.c", "/Fe" + exe_path});
+            } else {
+                args.insert(args.end(), {"conftest.c", "-o", exe_path});
+            }
+            buildRes = run_compiler(args, buildOutput);
+        }
         if (buildRes != 0) {
             fs::remove("conftest.c");
-            fs::remove("conftest.out");
             return -1;
         }
 
         // Run the probe and capture its stdout (the size as text).
         string runOutput;
-        int runRes = run_cmd(shell_quote(exe_path), runOutput);
+        int runRes = run_cmd_argv(fs::absolute(exe_path).string(), {}, runOutput);
 
         fs::remove("conftest.c");
         fs::remove(exe_path);
-        fs::remove("conftest.out");
-        if (is_msvc_like(compiler)) fs::remove("conftest.obj");
+        if (is_msvc_like()) fs::remove("conftest.obj");
 
         if (runRes != 0) return -1;
         try {
@@ -198,7 +220,7 @@ public:
     }
 };
 
-void run_autoconf(const vector<string>& args) {
+int run_autoconf(const vector<string>& args) {
     bool execute_now = false;
     string input_file = "configure.ac";
     string prefix = "C:\\Program Files\\Package";
@@ -228,7 +250,7 @@ void run_autoconf(const vector<string>& args) {
 
     for (size_t i = 0; i < args.size(); ++i) {
         string arg = args[i];
-        if (arg == "-h" || arg == "--help") { print_autoconf_help(); return; }
+        if (arg == "-h" || arg == "--help") { print_autoconf_help(); return EXIT_SUCCESS; }
         else if (arg == "-r" || arg == "--run") execute_now = true;
         else if (arg.rfind("--prefix=", 0) == 0) prefix = arg.substr(9);
         else if (arg.rfind("CC=", 0) == 0) cc = arg.substr(3);
@@ -242,11 +264,15 @@ void run_autoconf(const vector<string>& args) {
 
     if (!fs::exists(input_file)) {
         cerr << "autoconf: error: cannot find input file '" << input_file << "'\n";
-        return;
+        return EXIT_FAILURE;
     }
 
     AutoconfProject proj;
     ifstream file(input_file);
+    if (!file) {
+        cerr << "autoconf: error: cannot read input file '" << input_file << "'\n";
+        return EXIT_FAILURE;
+    }
     string line;
     while (getline(file, line)) {
         string trimmed = trim(line);
@@ -314,6 +340,10 @@ void run_autoconf(const vector<string>& args) {
             proj.config_headers = macro_args;
         }
     }
+    if (file.bad()) {
+        cerr << "autoconf: error: failed while reading input file '" << input_file << "'\n";
+        return EXIT_FAILURE;
+    }
 
     if (execute_now) {
         cout << "configure: configuring " << proj.package_name << " " << proj.package_version << "...\n";
@@ -326,7 +356,7 @@ void run_autoconf(const vector<string>& args) {
             cout << (works ? "yes" : "no") << "\n";
             if (!works) {
                 cerr << "configure: error: C compiler cannot create executables\n";
-                return;
+                return EXIT_FAILURE;
             }
         }
         if (proj.check_cxx) {
@@ -336,7 +366,7 @@ void run_autoconf(const vector<string>& args) {
             cout << (works ? "yes" : "no") << "\n";
             if (!works) {
                 cerr << "configure: error: C++ compiler cannot create executables\n";
-                return;
+                return EXIT_FAILURE;
             }
         }
 
@@ -503,9 +533,17 @@ void run_autoconf(const vector<string>& args) {
             if (fs::exists(file_path)) {
                 std::ifstream in(file_path);
                 std::ofstream out(file_path + ".out");
+                if (!in || !out) {
+                    cerr << "config.status: error: cannot process substitution file '" << file_path << "'\n";
+                    return EXIT_FAILURE;
+                }
                 std::string l;
                 while (std::getline(in, l)) {
                     out << expand_m4_template(l, proj.subst_vars) << "\n";
+                }
+                if (in.bad() || !out) {
+                    cerr << "config.status: error: failed processing substitution file '" << file_path << "'\n";
+                    return EXIT_FAILURE;
                 }
             }
         }
@@ -514,7 +552,7 @@ void run_autoconf(const vector<string>& args) {
             ofstream out(hdr_file);
             if (!out.is_open()) {
                 cerr << "config.status: error: cannot create " << hdr_file << "\n";
-                continue;
+                return EXIT_FAILURE;
             }
             // Per-file include guard derived from the filename.
             string guard = to_upper_identifier(hdr_file);
@@ -534,10 +572,15 @@ void run_autoconf(const vector<string>& args) {
                 out << "#define " << k << " " << safeValue << "\n";
             }
             out << "\n#endif // " << guard << "\n";
+            out.close();
+            if (!out) {
+                cerr << "config.status: error: failed writing " << hdr_file << "\n";
+                return EXIT_FAILURE;
+            }
             cout << "config.status: creating " << hdr_file << "\n";
         }
 
-        auto emit_templates = [&](const vector<string>& files) {
+        auto emit_templates = [&](const vector<string>& files) -> bool {
             for (const auto& cfg : files) {
                 string in_path = cfg;
                 string out_path = cfg;
@@ -554,28 +597,60 @@ void run_autoconf(const vector<string>& args) {
                 if (fs::exists(in_path)) {
                     ifstream in(in_path);
                     ofstream out(out_path);
+                    if (!in || !out) {
+                        cerr << "config.status: error: cannot process template '" << in_path
+                             << "' -> '" << out_path << "'\n";
+                        return false;
+                    }
                     string l;
                     while (getline(in, l)) {
                         out << expand_m4_template(l, proj.subst_vars) << "\n";
+                    }
+                    out.close();
+                    if (in.bad() || !out) {
+                        cerr << "config.status: error: failed processing template '" << in_path
+                             << "' -> '" << out_path << "'\n";
+                        return false;
                     }
                     cout << "config.status: creating " << out_path << "\n";
                 } else if (fs::exists(out_path)) {
                     cout << "config.status: updating " << out_path << "\n";
                 } else {
                     ofstream out(out_path);
+                    if (!out) {
+                        cerr << "config.status: error: cannot create " << out_path << "\n";
+                        return false;
+                    }
                     out << "";
+                    out.close();
+                    if (!out) {
+                        cerr << "config.status: error: failed writing " << out_path << "\n";
+                        return false;
+                    }
                     cout << "config.status: creating " << out_path << "\n";
                 }
             }
+            return true;
         };
 
-        emit_templates(proj.config_files);
-        emit_templates(proj.output_files);
+        if (!emit_templates(proj.config_files) || !emit_templates(proj.output_files)) {
+            return EXIT_FAILURE;
+        }
     } else {
         ofstream cmd("configure.cmd");
+        if (!cmd) {
+            cerr << "autoconf: error: cannot create configure.cmd\n";
+            return EXIT_FAILURE;
+        }
         cmd << "@echo off\n" << TOOL_NAME << ".exe autoconf --run %*\n";
+        cmd.close();
+        if (!cmd) {
+            cerr << "autoconf: error: failed writing configure.cmd\n";
+            return EXIT_FAILURE;
+        }
         cout << "autoconf: created native launcher (configure.cmd)\n";
     }
+    return EXIT_SUCCESS;
 }
 
 } // namespace AutoconfModule

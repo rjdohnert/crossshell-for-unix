@@ -2,7 +2,7 @@
  * ============================================================================
  * Cat (CrossShell for UNIX)
  * Copyright (C) 2026, PCX/OpenSystems LLC
- * Licensed under the terms and conditions of the BSD-3 Clause license
+ * Licensed under the BSD 3-Clause License.
  * ============================================================================
  */
 
@@ -10,91 +10,33 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <errno.h>
 #include <io.h>
 #include <fcntl.h>
 
-#define CAT_VERSION "1.0.0"
+#define CAT_VERSION "1.1.0"
 #define CAT_PROGRAM_NAME "cat"
+#define CAT_READ_BUFFER_SIZE 65536
+#define CAT_JSON_LINE_LIMIT (1024 * 1024)
 
-/* ============================================================================
- * CLASS: CatOptions
- * Encapsulates CLI argument parsing, flags, and configuration.
- * ============================================================================ */
-typedef struct CatOptions CatOptions;
+typedef struct {
+    bool number_nonblank;
+    bool show_ends;
+    bool number_all;
+    bool squeeze_blank;
+    bool suppress_errors;
+    bool show_tabs;
+    bool show_nonprinting;
+    bool unbuffered;
+    bool json;
+    bool info_only;
+    char **files;
+    size_t file_count;
+    size_t file_capacity;
+} CatOptions;
 
-struct CatOptions {
-    /* State */
-    bool number_nonblank;   /* -b: Number non-empty output lines, overrides -n */
-    bool show_ends;         /* -E: Display $ at end of each line */
-    bool number_all;        /* -n: Number all output lines */
-    bool squeeze_blank;     /* -s: Suppress repeated empty output lines */
-    bool show_tabs;         /* -T: Display TAB characters as ^I */
-    bool show_nonprinting;  /* -v: Use ^ and M- notation, except LFD and TAB */
-    bool unbuffered;        /* -u: Unbuffered output */
-    
-    char** files;           /* Input files list */
-    int    file_count;
-    int    file_capacity;
-
-    /* Methods */
-    bool (*Parse)(CatOptions* this, int argc, char** argv);
-    void (*PrintHelp)(const CatOptions* this);
-    void (*PrintVersion)(const CatOptions* this);
-    void (*AddFile)(CatOptions* this, const char* filename);
-};
-
-/* Forward declarations */
-static bool CatOptions_Parse(CatOptions* this, int argc, char** argv);
-static void CatOptions_PrintHelp(const CatOptions* this);
-static void CatOptions_PrintVersion(const CatOptions* this);
-static void CatOptions_AddFile(CatOptions* this, const char* filename);
-
-CatOptions* New_CatOptions(void) {
-    CatOptions* opts = (CatOptions*)malloc(sizeof(CatOptions));
-    if (!opts) return NULL;
-
-    opts->number_nonblank  = false;
-    opts->show_ends        = false;
-    opts->number_all       = false;
-    opts->squeeze_blank    = false;
-    opts->show_tabs        = false;
-    opts->show_nonprinting = false;
-    opts->unbuffered       = false;
-
-    opts->file_count       = 0;
-    opts->file_capacity    = 16;
-    opts->files            = (char**)malloc(sizeof(char*) * opts->file_capacity);
-
-    /* Method binding */
-    opts->Parse        = CatOptions_Parse;
-    opts->PrintHelp    = CatOptions_PrintHelp;
-    opts->PrintVersion = CatOptions_PrintVersion;
-    opts->AddFile      = CatOptions_AddFile;
-
-    return opts;
-}
-
-void Delete_CatOptions(CatOptions* this) {
-    if (!this) return;
-    for (int i = 0; i < this->file_count; i++) {
-        free(this->files[i]);
-    }
-    free(this->files);
-    free(this);
-}
-
-static void CatOptions_AddFile(CatOptions* this, const char* filename) {
-    if (this->file_count >= this->file_capacity) {
-        this->file_capacity *= 2;
-        this->files = (char**)realloc(this->files, sizeof(char*) * this->file_capacity);
-    }
-    this->files[this->file_count] = _strdup(filename);
-    this->file_count++;
-}
-
-static void CatOptions_PrintHelp(const CatOptions* this) {
-    (void)this;
+static void print_help(void) {
     printf(
         "Usage: %s [OPTION]... [FILE]...\n"
         "Concatenate FILE(s) to standard output.\n\n"
@@ -104,399 +46,531 @@ static void CatOptions_PrintHelp(const CatOptions* this) {
         "  -e                       equivalent to -vE\n"
         "  -E, --show-ends          display $ at end of each line\n"
         "  -n, --number             number all output lines\n"
-        "  -s, --squeeze-blank      suppress repeated empty output lines\n"
+        "  -r                       suppress repeated empty output lines\n"
+        "  -s                       suppress file-open error messages\n"
         "  -t                       equivalent to -vT\n"
         "  -T, --show-tabs          display TAB characters as ^I\n"
-        "  -u                       unbuffered output (disable stdio buffering)\n"
-        "  -v, --show-nonprinting   use ^ and M- notation, except for LFD and TAB\n"
+        "  -u                       disable output buffering\n"
+        "  -v, --show-nonprinting   use ^ and M- notation, except LF and TAB\n"
+        "      --json               emit one JSON object per input line\n"
         "      --help               display this help and exit\n"
-        "      --version            output version information and exit\n\n"
+        "      --version            output version information and exit\n"
+        "      --                   end option processing\n\n"
         "Examples:\n"
         "  %s f - g  Output f's contents, then standard input, then g's contents.\n"
         "  %s        Copy standard input to standard output.\n",
-        CAT_PROGRAM_NAME, CAT_PROGRAM_NAME, CAT_PROGRAM_NAME
+        CAT_PROGRAM_NAME,
+        CAT_PROGRAM_NAME,
+        CAT_PROGRAM_NAME
     );
 }
 
-static void CatOptions_PrintVersion(const CatOptions* this) {
-    (void)this;
+static void print_version(void) {
     printf("%s %s\n", CAT_PROGRAM_NAME, CAT_VERSION);
-    printf("License: MIT. Written in Object-Oriented C for Windows.\n");
+    printf("License: BSD 3-Clause. Copyright (C) 2026 PCX/OpenSystems LLC.\n");
 }
 
-static bool CatOptions_Parse(CatOptions* this, int argc, char** argv) {
-    bool end_of_options = false;
-    for (int i = 1; i < argc; i++) {
-        char* arg = argv[i];
+static bool report_error(const char *file, int error_code) {
+    char message[256];
+    strerror_s(message, sizeof(message), error_code);
+    fprintf(stderr, "%s: %s: %s\n", CAT_PROGRAM_NAME, file, message);
+    return false;
+}
 
-        if (end_of_options) {
-            this->AddFile(this, arg);
+static bool duplicate_file(CatOptions *options, const char *filename) {
+    if (options->file_count == options->file_capacity) {
+        if (options->file_capacity > SIZE_MAX / 2 / sizeof(*options->files)) {
+            fprintf(stderr, "%s: too many input files\n", CAT_PROGRAM_NAME);
+            return false;
+        }
+        size_t new_capacity = options->file_capacity * 2;
+        char **new_files = realloc(
+            options->files,
+            new_capacity * sizeof(*options->files)
+        );
+        if (!new_files) {
+            fprintf(stderr, "%s: memory allocation failure\n", CAT_PROGRAM_NAME);
+            return false;
+        }
+        options->files = new_files;
+        options->file_capacity = new_capacity;
+    }
+
+    char *copy = _strdup(filename);
+    if (!copy) {
+        fprintf(stderr, "%s: memory allocation failure\n", CAT_PROGRAM_NAME);
+        return false;
+    }
+    options->files[options->file_count++] = copy;
+    return true;
+}
+
+static void free_options(CatOptions *options) {
+    for (size_t i = 0; i < options->file_count; i++) {
+        free(options->files[i]);
+    }
+    free(options->files);
+}
+
+static bool initialize_options(CatOptions *options) {
+    memset(options, 0, sizeof(*options));
+    options->file_capacity = 16;
+    options->files = calloc(options->file_capacity, sizeof(*options->files));
+    if (!options->files) {
+        fprintf(stderr, "%s: memory allocation failure\n", CAT_PROGRAM_NAME);
+        return false;
+    }
+    return true;
+}
+
+static bool parse_options(CatOptions *options, int argc, char **argv) {
+    bool end_of_options = false;
+
+    for (int i = 1; i < argc; i++) {
+        const char *argument = argv[i];
+        if (end_of_options || argument[0] != '-' || argument[1] == '\0') {
+            if (!duplicate_file(options, argument)) return false;
+            continue;
+        }
+        if (strcmp(argument, "--") == 0) {
+            end_of_options = true;
+            continue;
+        }
+        if (strcmp(argument, "--help") == 0) {
+            print_help();
+            options->info_only = true;
+            return true;
+        }
+        if (strcmp(argument, "--version") == 0) {
+            print_version();
+            options->info_only = true;
+            return true;
+        }
+        if (strcmp(argument, "--show-all") == 0) {
+            options->show_nonprinting = true;
+            options->show_ends = true;
+            options->show_tabs = true;
+            continue;
+        }
+        if (strcmp(argument, "--number-nonblank") == 0) {
+            options->number_nonblank = true;
+            continue;
+        }
+        if (strcmp(argument, "--show-ends") == 0) {
+            options->show_ends = true;
+            continue;
+        }
+        if (strcmp(argument, "--number") == 0) {
+            options->number_all = true;
+            continue;
+        }
+        if (strcmp(argument, "--squeeze-blank") == 0) {
+            options->squeeze_blank = true;
+            continue;
+        }
+        if (strcmp(argument, "--show-tabs") == 0) {
+            options->show_tabs = true;
+            continue;
+        }
+        if (strcmp(argument, "--show-nonprinting") == 0) {
+            options->show_nonprinting = true;
+            continue;
+        }
+        if (strcmp(argument, "--json") == 0) {
+            options->json = true;
             continue;
         }
 
-        if (strcmp(arg, "--") == 0) {
-            end_of_options = true;
-        } else if (strcmp(arg, "--help") == 0) {
-            this->PrintHelp(this);
-            exit(EXIT_SUCCESS);
-        } else if (strcmp(arg, "--version") == 0) {
-            this->PrintVersion(this);
-            exit(EXIT_SUCCESS);
-        } else if (strcmp(arg, "--show-all") == 0) {
-            this->show_nonprinting = true;
-            this->show_ends = true;
-            this->show_tabs = true;
-        } else if (strcmp(arg, "--number-nonblank") == 0) {
-            this->number_nonblank = true;
-        } else if (strcmp(arg, "--show-ends") == 0) {
-            this->show_ends = true;
-        } else if (strcmp(arg, "--number") == 0) {
-            this->number_all = true;
-        } else if (strcmp(arg, "--squeeze-blank") == 0) {
-            this->squeeze_blank = true;
-        } else if (strcmp(arg, "--show-tabs") == 0) {
-            this->show_tabs = true;
-        } else if (strcmp(arg, "--show-nonprinting") == 0) {
-            this->show_nonprinting = true;
-        } else if (arg[0] == '-' && arg[1] != '\0') {
-            /* Single dash qualifiers or grouped flags (e.g. -A, -n, -vET) */
-            for (size_t j = 1; j < strlen(arg); j++) {
-                switch (arg[j]) {
-                    case 'A':
-                        this->show_nonprinting = true;
-                        this->show_ends = true;
-                        this->show_tabs = true;
-                        break;
-                    case 'b': this->number_nonblank = true; break;
-                    case 'e':
-                        this->show_nonprinting = true;
-                        this->show_ends = true;
-                        break;
-                    case 'E': this->show_ends = true; break;
-                    case 'n': this->number_all = true; break;
-                    case 's': this->squeeze_blank = true; break;
-                    case 't':
-                        this->show_nonprinting = true;
-                        this->show_tabs = true;
-                        break;
-                    case 'T': this->show_tabs = true; break;
-                    case 'u': this->unbuffered = true; break;
-                    case 'v': this->show_nonprinting = true; break;
-                    default:
-                        fprintf(stderr, "%s: invalid option -- '%c'\n", CAT_PROGRAM_NAME, arg[j]);
-                        fprintf(stderr, "Try '%s --help' for more information.\n", CAT_PROGRAM_NAME);
-                        return false;
-                }
+        for (const char *flag = argument + 1; *flag; flag++) {
+            switch (*flag) {
+            case 'A':
+                options->show_nonprinting = true;
+                options->show_ends = true;
+                options->show_tabs = true;
+                break;
+            case 'b':
+                options->number_nonblank = true;
+                break;
+            case 'e':
+                options->show_nonprinting = true;
+                options->show_ends = true;
+                break;
+            case 'E':
+                options->show_ends = true;
+                break;
+            case 'n':
+                options->number_all = true;
+                break;
+            case 'r':
+                options->squeeze_blank = true;
+                break;
+            case 's':
+                options->suppress_errors = true;
+                break;
+            case 't':
+                options->show_nonprinting = true;
+                options->show_tabs = true;
+                break;
+            case 'T':
+                options->show_tabs = true;
+                break;
+            case 'u':
+                options->unbuffered = true;
+                break;
+            case 'v':
+                options->show_nonprinting = true;
+                break;
+            default:
+                fprintf(
+                    stderr,
+                    "%s: invalid option -- '%c'\n",
+                    CAT_PROGRAM_NAME,
+                    *flag
+                );
+                fprintf(
+                    stderr,
+                    "Try '%s --help' for more information.\n",
+                    CAT_PROGRAM_NAME
+                );
+                return false;
             }
-        } else {
-            /* File path or '-' */
-            this->AddFile(this, arg);
         }
     }
 
-    /* If no files provided, default to stdin */
-    if (this->file_count == 0) {
-        this->AddFile(this, "-");
-    }
-
-    /* -b overrides -n */
-    if (this->number_nonblank) {
-        this->number_all = false;
-    }
-
+    if (options->number_nonblank) options->number_all = false;
+    if (options->file_count == 0 && !duplicate_file(options, "-")) return false;
     return true;
 }
 
-/* ============================================================================
- * CLASS: CatStream
- * Encapsulates binary file / standard input stream abstraction.
- * ============================================================================ */
-typedef struct CatStream CatStream;
+typedef struct {
+    const CatOptions *options;
+    unsigned long long line_number;
+    bool at_line_start;
+    unsigned int consecutive_empty_lines;
+    bool output_failed;
+    unsigned char *json_line;
+    size_t json_length;
+    size_t json_capacity;
+} CatEngine;
 
-struct CatStream {
-    /* State */
-    FILE* handle;
-    char* name;
-    bool  is_stdin;
-
-    /* Methods */
-    bool   (*Open)(CatStream* this, const char* filename);
-    int    (*ReadByte)(CatStream* this);
-    size_t (*ReadBlock)(CatStream* this, unsigned char* buffer, size_t size);
-    void   (*Close)(CatStream* this);
-};
-
-static bool   CatStream_Open(CatStream* this, const char* filename);
-static int    CatStream_ReadByte(CatStream* this);
-static size_t CatStream_ReadBlock(CatStream* this, unsigned char* buffer, size_t size);
-static void   CatStream_Close(CatStream* this);
-
-CatStream* New_CatStream(void) {
-    CatStream* stream = (CatStream*)malloc(sizeof(CatStream));
-    if (!stream) return NULL;
-
-    stream->handle   = NULL;
-    stream->name     = NULL;
-    stream->is_stdin = false;
-
-    /* Method binding */
-    stream->Open      = CatStream_Open;
-    stream->ReadByte  = CatStream_ReadByte;
-    stream->ReadBlock = CatStream_ReadBlock;
-    stream->Close     = CatStream_Close;
-
-    return stream;
+static bool write_bytes(const void *buffer, size_t size) {
+    return size == 0 || fwrite(buffer, 1, size, stdout) == size;
 }
 
-void Delete_CatStream(CatStream* this) {
-    if (!this) return;
-    this->Close(this);
-    free(this);
+static bool emit_text(const char *text) {
+    return fputs(text, stdout) != EOF;
 }
 
-static bool CatStream_Open(CatStream* this, const char* filename) {
-    this->Close(this);
-    this->name = _strdup(filename);
-
-    if (strcmp(filename, "-") == 0) {
-        this->handle = stdin;
-        this->is_stdin = true;
-        /* Enforce binary mode on Windows standard input */
-        _setmode(_fileno(stdin), _O_BINARY);
-    } else {
-        /* Open in binary mode ("rb") to prevent CRLF auto-translation */
-        int open_error = fopen_s(&this->handle, filename, "rb");
-        if (open_error != 0) {
-            char error_message[256];
-            strerror_s(error_message, sizeof(error_message), open_error);
-            this->handle = NULL;
-            this->is_stdin = false;
-            fprintf(stderr, "%s: %s: %s\n", CAT_PROGRAM_NAME, filename, error_message);
-            return false;
-        }
-        this->is_stdin = false;
-    }
-    return true;
-}
-
-static int CatStream_ReadByte(CatStream* this) {
-    if (!this->handle) return EOF;
-    return fgetc(this->handle);
-}
-
-static size_t CatStream_ReadBlock(CatStream* this, unsigned char* buffer, size_t size) {
-    if (!this->handle) return 0;
-    return fread(buffer, 1, size, this->handle);
-}
-
-static void CatStream_Close(CatStream* this) {
-    if (this->handle && !this->is_stdin) {
-        fclose(this->handle);
-    }
-    if (this->name) {
-        free(this->name);
-        this->name = NULL;
-    }
-    this->handle = NULL;
-    this->is_stdin = false;
-}
-
-/* ============================================================================
- * CLASS: CatEngine
- * Encapsulates the execution logic and line-processing pipeline.
- * ============================================================================ */
-typedef struct CatEngine CatEngine;
-
-struct CatEngine {
-    /* State */
-    const CatOptions* options;
-    unsigned long     line_number;
-    bool              at_line_start;
-    int               consecutive_empty_lines;
-
-    /* Methods */
-    bool (*Execute)(CatEngine* this);
-    bool (*ProcessFile)(CatEngine* this, CatStream* stream, const char* filename);
-    void (*EmitChar)(CatEngine* this, unsigned char ch);
-};
-
-static bool CatEngine_Execute(CatEngine* this);
-static bool CatEngine_ProcessFile(CatEngine* this, CatStream* stream, const char* filename);
-static void CatEngine_EmitChar(CatEngine* this, unsigned char ch);
-
-CatEngine* New_CatEngine(const CatOptions* options) {
-    CatEngine* engine = (CatEngine*)malloc(sizeof(CatEngine));
-    if (!engine) return NULL;
-
-    engine->options = options;
-    engine->line_number = 1;
-    engine->at_line_start = true;
-    engine->consecutive_empty_lines = 0;
-
-    /* Method binding */
-    engine->Execute     = CatEngine_Execute;
-    engine->ProcessFile = CatEngine_ProcessFile;
-    engine->EmitChar    = CatEngine_EmitChar;
-
-    return engine;
-}
-
-void Delete_CatEngine(CatEngine* this) {
-    if (this) free(this);
-}
-
-static void CatEngine_EmitChar(CatEngine* this, unsigned char ch) {
-    const CatOptions* opt = this->options;
-
-    /* Handling Tabs */
+static void emit_char(CatEngine *engine, unsigned char ch) {
+    if (engine->output_failed) return;
+    const CatOptions *options = engine->options;
     if (ch == '\t') {
-        if (opt->show_tabs) {
-            fputs("^I", stdout);
-        } else {
-            fputc('\t', stdout);
-        }
+        engine->output_failed = !(options->show_tabs
+            ? emit_text("^I")
+            : fputc('\t', stdout) != EOF);
         return;
     }
-
-    /* Handling Newlines */
     if (ch == '\n') {
-        if (opt->show_ends) {
-            fputc('$', stdout);
+        if (options->show_ends &&
+            fputc('$', stdout) == EOF) {
+            engine->output_failed = true;
+            return;
         }
-        fputc('\n', stdout);
+        engine->output_failed = fputc('\n', stdout) == EOF;
         return;
     }
-
-    /* Handling Non-printing Characters (-v) */
-    if (opt->show_nonprinting) {
+    if (options->show_nonprinting) {
         if (ch >= 128) {
-            fputs("M-", stdout);
+            if (!emit_text("M-")) {
+                engine->output_failed = true;
+                return;
+            }
             ch -= 128;
         }
         if (ch < 32) {
-            fputc('^', stdout);
-            fputc(ch + 64, stdout);
+            engine->output_failed =
+                fputc('^', stdout) == EOF ||
+                fputc(ch + 64, stdout) == EOF;
             return;
-        } else if (ch == 127) {
-            fputc('^', stdout);
-            fputc('?', stdout);
+        }
+        if (ch == 127) {
+            engine->output_failed = !emit_text("^?");
             return;
         }
     }
-
-    fputc(ch, stdout);
+    engine->output_failed = fputc(ch, stdout) == EOF;
 }
 
-#define CAT_READ_BUFFER_SIZE 65536
+static void emit_json_line(
+    CatEngine *engine,
+    const unsigned char *line,
+    size_t length
+) {
+    if (engine->output_failed) return;
+    char prefix[64];
+    int prefix_length = snprintf(
+        prefix,
+        sizeof(prefix),
+        "{\"line\":%llu,\"content\":\"",
+        engine->line_number++
+    );
+    if (prefix_length < 0 ||
+        (size_t)prefix_length >= sizeof(prefix) ||
+        !write_bytes(prefix, (size_t)prefix_length)) {
+        engine->output_failed = true;
+        return;
+    }
 
-static bool CatEngine_ProcessFile(CatEngine* this, CatStream* stream, const char* filename) {
-    if (!stream->Open(stream, filename)) {
+    for (size_t i = 0; i < length; i++) {
+        unsigned char ch = line[i];
+        const char *escape = NULL;
+        if (ch == '"') escape = "\\\"";
+        else if (ch == '\\') escape = "\\\\";
+        else if (ch == '\b') escape = "\\b";
+        else if (ch == '\f') escape = "\\f";
+        else if (ch == '\r') escape = "\\r";
+        else if (ch == '\t') escape = "\\t";
+        else if (ch < 32 || ch >= 127) {
+            char encoded[7];
+            int encoded_length = snprintf(
+                encoded,
+                sizeof(encoded),
+                "\\u%04X",
+                ch
+            );
+            if (encoded_length != 6 ||
+                !write_bytes(encoded, 6)) {
+                engine->output_failed = true;
+                return;
+            }
+            continue;
+        }
+
+        if (escape) {
+            if (!emit_text(escape)) {
+                engine->output_failed = true;
+                return;
+            }
+        } else if (fputc(ch, stdout) == EOF) {
+            engine->output_failed = true;
+            return;
+        }
+    }
+    engine->output_failed = !emit_text("\"}\n");
+}
+
+static bool process_json_stream(CatEngine *engine, FILE *input) {
+    unsigned char buffer[CAT_READ_BUFFER_SIZE];
+    size_t bytes_read;
+
+    while ((bytes_read = fread(buffer, 1, sizeof(buffer), input)) > 0) {
+        for (size_t i = 0; i < bytes_read; i++) {
+            unsigned char ch = buffer[i];
+            if (ch == '\n') {
+                emit_json_line(engine, engine->json_line, engine->json_length);
+                engine->json_length = 0;
+                if (engine->output_failed) {
+                    return false;
+                }
+            } else if (engine->json_length < CAT_JSON_LINE_LIMIT) {
+                if (engine->json_length == engine->json_capacity) {
+                    size_t new_capacity = engine->json_capacity
+                        ? engine->json_capacity * 2
+                        : 1024;
+                    if (new_capacity > CAT_JSON_LINE_LIMIT) {
+                        new_capacity = CAT_JSON_LINE_LIMIT;
+                    }
+                    unsigned char *new_line = realloc(
+                        engine->json_line,
+                        new_capacity
+                    );
+                    if (!new_line) {
+                        fprintf(stderr, "%s: memory allocation failure\n", CAT_PROGRAM_NAME);
+                        return false;
+                    }
+                    engine->json_line = new_line;
+                    engine->json_capacity = new_capacity;
+                }
+                engine->json_line[engine->json_length++] = ch;
+            } else {
+                fprintf(stderr, "%s: JSON input line is too long\n", CAT_PROGRAM_NAME);
+                return false;
+            }
+        }
+    }
+
+    if (ferror(input)) {
         return false;
     }
+    return !engine->output_failed;
+}
 
-    /* Fast path: no transformations — stream blocks straight through. */
-    const CatOptions* opt = this->options;
-    bool passthrough = !opt->number_all && !opt->number_nonblank && !opt->squeeze_blank &&
-                       !opt->show_ends && !opt->show_tabs && !opt->show_nonprinting;
-
+static bool process_transformed_stream(CatEngine *engine, FILE *input) {
+    const CatOptions *options = engine->options;
     unsigned char buffer[CAT_READ_BUFFER_SIZE];
-    size_t bytesRead;
+    size_t bytes_read;
 
-    if (passthrough) {
-        while ((bytesRead = stream->ReadBlock(stream, buffer, sizeof(buffer))) > 0) {
-            fwrite(buffer, 1, bytesRead, stdout);
-        }
-        return true;
-    }
-
-    /* Transforming path: block-read, then scan byte-by-byte within the block. */
-    while ((bytesRead = stream->ReadBlock(stream, buffer, sizeof(buffer))) > 0) {
-        for (size_t k = 0; k < bytesRead; k++) {
-            unsigned char ch = buffer[k];
-
-            /* Beginning of line checks */
-            if (this->at_line_start) {
+    while ((bytes_read = fread(buffer, 1, sizeof(buffer), input)) > 0) {
+        for (size_t i = 0; i < bytes_read; i++) {
+            unsigned char ch = buffer[i];
+            if (engine->at_line_start) {
                 if (ch == '\n') {
-                    this->consecutive_empty_lines++;
-                    /* Squeeze blank logic (-s) */
-                    if (opt->squeeze_blank && this->consecutive_empty_lines > 1) {
+                    engine->consecutive_empty_lines++;
+                    if (options->squeeze_blank &&
+                        engine->consecutive_empty_lines > 1) {
                         continue;
                     }
-                    /* Print line number on empty line only if -n is active */
-                    if (opt->number_all) {
-                        printf("%6lu\t", this->line_number++);
+                    if (options->number_all) {
+                        char number[48];
+                        int length = snprintf(
+                            number,
+                            sizeof(number),
+                            "%6llu\t",
+                            engine->line_number++
+                        );
+                        if (length < 0 ||
+                            (size_t)length >= sizeof(number) ||
+                            !write_bytes(number, (size_t)length)) {
+                            engine->output_failed = true;
+                            return false;
+                        }
                     }
                 } else {
-                    this->consecutive_empty_lines = 0;
-                    /* Print line number if -n or -b is active */
-                    if (opt->number_all || opt->number_nonblank) {
-                        printf("%6lu\t", this->line_number++);
+                    engine->consecutive_empty_lines = 0;
+                    if (options->number_all || options->number_nonblank) {
+                        char number[48];
+                        int length = snprintf(
+                            number,
+                            sizeof(number),
+                            "%6llu\t",
+                            engine->line_number++
+                        );
+                        if (length < 0 ||
+                            (size_t)length >= sizeof(number) ||
+                            !write_bytes(number, (size_t)length)) {
+                            engine->output_failed = true;
+                            return false;
+                        }
                     }
                 }
-                this->at_line_start = false;
+                engine->at_line_start = false;
             }
 
-            /* Emit the character */
-            this->EmitChar(this, ch);
+            emit_char(engine, ch);
+            if (engine->output_failed) return false;
+            if (ch == '\n') engine->at_line_start = true;
+        }
+    }
+    return !ferror(input);
+}
 
-            /* Newline marks the end of the line */
-            if (ch == '\n') {
-                this->at_line_start = true;
-            }
+static bool process_file(CatEngine *engine, const char *filename) {
+    FILE *input = NULL;
+    bool is_stdin = strcmp(filename, "-") == 0;
+    if (is_stdin) {
+        input = stdin;
+        if (_setmode(_fileno(stdin), _O_BINARY) == -1) {
+            if (engine->options->suppress_errors) return false;
+            return report_error(filename, errno);
+        }
+    } else {
+        int error = fopen_s(&input, filename, "rb");
+        if (error != 0) {
+            if (engine->options->suppress_errors) return false;
+            return report_error(filename, error);
         }
     }
 
-    return true;
-}
+    bool success;
+    const bool passthrough =
+        !engine->options->number_all &&
+        !engine->options->number_nonblank &&
+        !engine->options->squeeze_blank &&
+        !engine->options->show_ends &&
+        !engine->options->show_tabs &&
+        !engine->options->show_nonprinting &&
+        !engine->options->json;
 
-static bool CatEngine_Execute(CatEngine* this) {
-    /* Set stdout to binary mode to preserve line endings & exact bytes */
-    _setmode(_fileno(stdout), _O_BINARY);
-
-    if (this->options->unbuffered) {
-        setvbuf(stdout, NULL, _IONBF, 0);
+    if (engine->options->json) {
+        success = process_json_stream(engine, input);
+    } else if (passthrough) {
+        unsigned char buffer[CAT_READ_BUFFER_SIZE];
+        size_t bytes_read;
+        success = true;
+        while ((bytes_read = fread(buffer, 1, sizeof(buffer), input)) > 0) {
+            if (!write_bytes(buffer, bytes_read)) {
+                success = false;
+                engine->output_failed = true;
+                break;
+            }
+        }
+        if (ferror(input)) success = false;
+    } else {
+        success = process_transformed_stream(engine, input);
     }
 
-    CatStream* stream = New_CatStream();
+    bool read_failed = ferror(input);
+    int read_error = errno;
+    if (!is_stdin && fclose(input) != 0) success = false;
+    if (!success && !engine->output_failed && read_failed) {
+        if (!engine->options->suppress_errors) report_error(filename, read_error);
+    }
+    return success;
+}
+
+static int run(const CatOptions *options) {
+    CatEngine engine = {
+        .options = options,
+        .line_number = 1,
+        .at_line_start = true
+    };
     bool all_succeeded = true;
 
-    for (int i = 0; i < this->options->file_count; i++) {
-        if (!this->ProcessFile(this, stream, this->options->files[i])) {
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) {
+        fprintf(stderr, "%s: cannot set binary output mode\n", CAT_PROGRAM_NAME);
+        return EXIT_FAILURE;
+    }
+    if (options->unbuffered && setvbuf(stdout, NULL, _IONBF, 0) != 0) {
+        fprintf(stderr, "%s: cannot disable output buffering\n", CAT_PROGRAM_NAME);
+        return EXIT_FAILURE;
+    }
+
+    for (size_t i = 0; i < options->file_count; i++) {
+        if (!process_file(&engine, options->files[i])) {
             all_succeeded = false;
         }
+        if (engine.output_failed) break;
     }
-
-    Delete_CatStream(stream);
-    fflush(stdout);
-    return all_succeeded;
+    if (options->json && engine.json_length > 0 && all_succeeded) {
+        emit_json_line(&engine, engine.json_line, engine.json_length);
+    }
+    if (fflush(stdout) == EOF) {
+        all_succeeded = false;
+        engine.output_failed = true;
+    }
+    if (engine.output_failed) {
+        fprintf(stderr, "%s: error writing output\n", CAT_PROGRAM_NAME);
+    }
+    free(engine.json_line);
+    return all_succeeded ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-/* ============================================================================
- * MAIN ENTRY POINT
- * ============================================================================ */
-int main(int argc, char** argv) {
-    CatOptions* options = New_CatOptions();
-    if (!options) {
-        fprintf(stderr, "%s: memory allocation failure\n", CAT_PROGRAM_NAME);
+int main(int argc, char **argv) {
+    CatOptions options;
+    if (!initialize_options(&options)) return EXIT_FAILURE;
+
+    bool parsed = parse_options(&options, argc, argv);
+    if (!parsed) {
+        free_options(&options);
         return EXIT_FAILURE;
     }
 
-    if (!options->Parse(options, argc, argv)) {
-        Delete_CatOptions(options);
-        return EXIT_FAILURE;
+    if (options.info_only) {
+        free_options(&options);
+        return EXIT_SUCCESS;
     }
 
-    CatEngine* engine = New_CatEngine(options);
-    if (!engine) {
-        fprintf(stderr, "%s: memory allocation failure\n", CAT_PROGRAM_NAME);
-        Delete_CatOptions(options);
-        return EXIT_FAILURE;
-    }
-
-    bool success = engine->Execute(engine);
-
-    Delete_CatEngine(engine);
-    Delete_CatOptions(options);
-
-    return success ? EXIT_SUCCESS : EXIT_FAILURE;
+    int result = run(&options);
+    free_options(&options);
+    return result;
 }

@@ -1,5 +1,190 @@
 #include "xmic_common.hpp"
 
+namespace {
+
+bool MergeJsonArrays(const std::wstring& input, std::wstring& output, bool& hasRows) {
+    output = L"[";
+    hasRows = false;
+    size_t position = 0;
+    while (position < input.size()) {
+        while (position < input.size() && std::iswspace(input[position])) ++position;
+        if (position == input.size()) break;
+        if (input[position] != L'[') return false;
+
+        size_t cursor = position + 1;
+        int depth = 1;
+        bool inString = false;
+        bool escaped = false;
+        for (; cursor < input.size(); ++cursor) {
+            const wchar_t ch = input[cursor];
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (ch == L'\\') {
+                    escaped = true;
+                } else if (ch == L'"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (ch == L'"') {
+                inString = true;
+            } else if (ch == L'[' || ch == L'{') {
+                ++depth;
+            } else if (ch == L']' || ch == L'}') {
+                --depth;
+                if (depth == 0) break;
+            }
+        }
+        if (cursor >= input.size() || depth != 0 || inString) return false;
+
+        std::wstring body = input.substr(position + 1, cursor - position - 1);
+        body = TrimWhitespace(body);
+        if (!body.empty()) {
+            if (hasRows) output += L",";
+            output += body;
+            hasRows = true;
+        }
+        position = cursor + 1;
+    }
+    output += L"]\n";
+    return true;
+}
+
+std::vector<std::wstring> ParseCsvLine(const std::wstring& line) {
+    std::vector<std::wstring> cells;
+    std::wstring cell;
+    bool quoted = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        const wchar_t ch = line[i];
+        if (quoted) {
+            if (ch == L'"') {
+                if (i + 1 < line.size() && line[i + 1] == L'"') {
+                    cell += L'"';
+                    ++i;
+                } else {
+                    quoted = false;
+                }
+            } else {
+                cell += ch;
+            }
+        } else if (ch == L'"') {
+            quoted = true;
+        } else if (ch == L',') {
+            cells.push_back(std::move(cell));
+            cell.clear();
+        } else {
+            cell += ch;
+        }
+    }
+    cells.push_back(std::move(cell));
+    return cells;
+}
+
+bool MergeCsvDocuments(const std::wstring& input, std::wstring& output, bool& hasRows) {
+    if (g_outputOptions.noHeader) {
+        output = input;
+        std::wstring withoutSeparators = input;
+        withoutSeparators.erase(
+            std::remove(withoutSeparators.begin(), withoutSeparators.end(), static_cast<wchar_t>(0x1e)),
+            withoutSeparators.end());
+        output = withoutSeparators;
+        hasRows = !TrimWhitespace(output).empty();
+        return true;
+    }
+
+    struct Document {
+        std::vector<std::wstring> headers;
+        std::vector<std::vector<std::wstring>> rows;
+    };
+    std::vector<Document> documents;
+    size_t position = 0;
+    while (position < input.size()) {
+        size_t end = input.find(static_cast<wchar_t>(0x1e), position);
+        if (end == std::wstring::npos) end = input.size();
+        std::wstring text = input.substr(position, end - position);
+        position = end == input.size() ? end : end + 1;
+        std::wistringstream lines(text);
+        std::wstring line;
+        Document document;
+        bool firstLine = true;
+        while (std::getline(lines, line)) {
+            if (!line.empty() && line.back() == L'\r') line.pop_back();
+            if (line.empty()) continue;
+            const auto cells = ParseCsvLine(line);
+            if (firstLine) {
+                document.headers = cells;
+                firstLine = false;
+            } else {
+                document.rows.push_back(cells);
+            }
+        }
+        if (!document.headers.empty()) documents.push_back(std::move(document));
+    }
+
+    std::vector<std::wstring> headers;
+    for (const auto& document : documents) {
+        for (const auto& header : document.headers) {
+            if (std::find(headers.begin(), headers.end(), header) == headers.end()) {
+                headers.push_back(header);
+            }
+        }
+    }
+
+    output.clear();
+    for (size_t i = 0; i < headers.size(); ++i) {
+        if (i > 0) output += L",";
+        output += EscapeCsv(headers[i]);
+    }
+    if (!headers.empty()) output += L"\n";
+
+    hasRows = false;
+    for (const auto& document : documents) {
+        for (const auto& row : document.rows) {
+            hasRows = true;
+            for (size_t column = 0; column < headers.size(); ++column) {
+                if (column > 0) output += L",";
+                auto headerIt = std::find(document.headers.begin(), document.headers.end(), headers[column]);
+                if (headerIt != document.headers.end()) {
+                    const size_t sourceColumn = static_cast<size_t>(headerIt - document.headers.begin());
+                    if (sourceColumn < row.size()) output += EscapeCsv(row[sourceColumn]);
+                }
+            }
+            output += L"\n";
+        }
+    }
+    return true;
+}
+
+bool ExecuteStructuredPreset(const std::function<bool()>& operation) {
+    if (g_outputOptions.format == OutputFormat::Table) {
+        return operation();
+    }
+
+    std::wostringstream capture;
+    std::wstreambuf* original = std::wcout.rdbuf(capture.rdbuf());
+    const bool previousCollectionState = g_collectingStructuredPreset;
+    g_collectingStructuredPreset = true;
+    bool success = operation();
+    g_collectingStructuredPreset = previousCollectionState;
+    std::wcout.rdbuf(original);
+
+    std::wstring output;
+    bool hasRows = false;
+    const bool merged = g_outputOptions.format == OutputFormat::Json
+        ? MergeJsonArrays(capture.str(), output, hasRows)
+        : MergeCsvDocuments(capture.str(), output, hasRows);
+    if (!merged) {
+        std::wcerr << L"[!] Failed to merge structured preset output." << std::endl;
+        return false;
+    }
+    g_lastNoData = !hasRows;
+    std::wcout << output;
+    return success;
+}
+
+}
+
 bool ValidatePathVerbArgumentCount(const std::wstring& verb, int argumentCount, std::wstring& errorOut) {
     errorOut.clear();
     if (verb == L"get" || verb == L"set") {
@@ -923,23 +1108,25 @@ int wmain(int argc, wchar_t* argv[]) {
             if (coInitialized) CoUninitialize();
             return EXIT_BAD_ARGS;
         }
-        success = ExecuteRamStatusSummary(targetConfig, wmiLocale, securityConfig);
-        if (!success) {
-            g_lastNoData = true;
-            if (g_outputOptions.format == OutputFormat::Table) {
-                std::wcout << L"  No data available.\n" << std::endl;
+        success = ExecuteStructuredPreset([&]() {
+            bool summarySuccess = ExecuteRamStatusSummary(targetConfig, wmiLocale, securityConfig);
+            if (!summarySuccess) {
+                g_lastNoData = true;
+                if (g_outputOptions.format == OutputFormat::Table) {
+                    std::wcout << L"  No data available.\n" << std::endl;
+                }
             }
-        }
-        if (g_outputOptions.format == OutputFormat::Table) {
-            std::wcout << L"\nHardware Slots:" << std::endl;
-        }
-        bool slotsSuccess = ExecuteWMIQuery(
-            targetConfig,
-            BuildWqlWithOptionalWhere(L"SELECT DeviceLocator, Capacity, Speed, Manufacturer FROM Win32_PhysicalMemory", presetWhereClause),
-            { L"DeviceLocator", L"Capacity", L"Speed", L"Manufacturer" },
-            true, wmiLocale, {}, securityConfig
-        );
-        success = success && slotsSuccess;
+            if (g_outputOptions.format == OutputFormat::Table) {
+                std::wcout << L"\nHardware Slots:" << std::endl;
+            }
+            bool slotsSuccess = ExecuteWMIQuery(
+                targetConfig,
+                BuildWqlWithOptionalWhere(L"SELECT DeviceLocator, Capacity, Speed, Manufacturer FROM Win32_PhysicalMemory", presetWhereClause),
+                { L"DeviceLocator", L"Capacity", L"Speed", L"Manufacturer" },
+                true, wmiLocale, {}, securityConfig
+            );
+            return summarySuccess && slotsSuccess;
+        });
     } 
     else if (cmd == L"disk") {
         if (presetArgTailIndex < argc) {
@@ -1026,8 +1213,9 @@ int wmain(int argc, wchar_t* argv[]) {
             if (coInitialized) CoUninitialize();
             return EXIT_BAD_ARGS;
         }
-        if (targetConfig.transport != TransportMode::DcomRpc) {
-            bool osSwitchSuccess = ExecuteWMIQuery(
+        success = ExecuteStructuredPreset([&]() {
+            if (targetConfig.transport != TransportMode::DcomRpc) {
+                bool osSwitchSuccess = ExecuteWMIQuery(
                 targetConfig,
                 L"SELECT DataExecutionPrevention_Available, DataExecutionPrevention_32BitApplications, DataExecutionPrevention_Drivers, PAEEnabled, Debug, Distributed, PortableOperatingSystem FROM Win32_OperatingSystem",
                 {
@@ -1051,9 +1239,9 @@ int wmain(int argc, wchar_t* argv[]) {
                     L"Portable OS"
                 },
                 securityConfig
-            );
+                );
 
-            bool systemSwitchSuccess = ExecuteWMIQuery(
+                bool systemSwitchSuccess = ExecuteWMIQuery(
                 targetConfig,
                 L"SELECT AutomaticManagedPagefile, AutomaticResetBootOption, AutomaticResetCapability, HypervisorPresent FROM Win32_ComputerSystem",
                 {
@@ -1071,10 +1259,10 @@ int wmain(int argc, wchar_t* argv[]) {
                     L"Hypervisor Present"
                 },
                 securityConfig
-            );
+                );
 
-            success = osSwitchSuccess && systemSwitchSuccess;
-        } else {
+                return osSwitchSuccess && systemSwitchSuccess;
+            }
             bool osSwitchSuccess = ExecuteWMISwitchStateQuery(
                 targetConfig,
                 L"Operating System Global Switches",
@@ -1104,8 +1292,8 @@ int wmain(int argc, wchar_t* argv[]) {
                 wmiLocale, securityConfig
             );
 
-            success = osSwitchSuccess && systemSwitchSuccess;
-        }
+            return osSwitchSuccess && systemSwitchSuccess;
+        });
     }
     else if (cmd == L"vswitch" || cmd == L"virtualswitch") {
         if (!presetWhereClause.empty()) {
@@ -1114,37 +1302,39 @@ int wmain(int argc, wchar_t* argv[]) {
             return EXIT_BAD_ARGS;
         }
         if (targetConfig.transport != TransportMode::DcomRpc) {
-            bool featureSuccess = ExecuteWMIQuery(
-                targetConfig,
-                L"SELECT Name, InstallState FROM Win32_OptionalFeature WHERE Name='Microsoft-Hyper-V-All' OR Name='Microsoft-Hyper-V' OR Name='Microsoft-Hyper-V-Hypervisor' OR Name='Microsoft-Hyper-V-Services' OR Name='Microsoft-Hyper-V-Management-PowerShell' OR Name='VirtualMachinePlatform' OR Name='Microsoft-Windows-Subsystem-Linux' OR Name='HypervisorPlatform'",
-                { L"Name", L"InstallState" },
-                false,
-                wmiLocale,
-                { L"Feature", L"Install State" },
-                securityConfig
-            );
+            success = ExecuteStructuredPreset([&]() {
+                bool featureSuccess = ExecuteWMIQuery(
+                    targetConfig,
+                    L"SELECT Name, InstallState FROM Win32_OptionalFeature WHERE Name='Microsoft-Hyper-V-All' OR Name='Microsoft-Hyper-V' OR Name='Microsoft-Hyper-V-Hypervisor' OR Name='Microsoft-Hyper-V-Services' OR Name='Microsoft-Hyper-V-Management-PowerShell' OR Name='VirtualMachinePlatform' OR Name='Microsoft-Windows-Subsystem-Linux' OR Name='HypervisorPlatform'",
+                    { L"Name", L"InstallState" },
+                    false,
+                    wmiLocale,
+                    { L"Feature", L"Install State" },
+                    securityConfig
+                );
 
-            bool platformSuccess = ExecuteWMIQuery(
-                targetConfig,
-                L"SELECT HypervisorPresent FROM Win32_ComputerSystem",
-                { L"HypervisorPresent" },
-                false,
-                wmiLocale,
-                { L"Hypervisor Present" },
-                securityConfig
-            );
+                bool platformSuccess = ExecuteWMIQuery(
+                    targetConfig,
+                    L"SELECT HypervisorPresent FROM Win32_ComputerSystem",
+                    { L"HypervisorPresent" },
+                    false,
+                    wmiLocale,
+                    { L"Hypervisor Present" },
+                    securityConfig
+                );
 
-            bool serviceSuccess = ExecuteWMIQuery(
-                targetConfig,
-                L"SELECT Name, State, StartMode FROM Win32_Service WHERE Name='vmms' OR Name='vmcompute' OR Name='LxssManager'",
-                { L"Name", L"State", L"StartMode" },
-                false,
-                wmiLocale,
-                { L"Service", L"State", L"Start Mode" },
-                securityConfig
-            );
+                bool serviceSuccess = ExecuteWMIQuery(
+                    targetConfig,
+                    L"SELECT Name, State, StartMode FROM Win32_Service WHERE Name='vmms' OR Name='vmcompute' OR Name='LxssManager'",
+                    { L"Name", L"State", L"StartMode" },
+                    false,
+                    wmiLocale,
+                    { L"Service", L"State", L"Start Mode" },
+                    securityConfig
+                );
 
-            success = featureSuccess && platformSuccess && serviceSuccess;
+                return featureSuccess && platformSuccess && serviceSuccess;
+            });
         } else {
             success = ExecuteVirtualSwitchQuery(targetConfig, wmiLocale, securityConfig);
         }
@@ -1186,21 +1376,23 @@ int wmain(int argc, wchar_t* argv[]) {
         if (g_outputOptions.format == OutputFormat::Table) {
             std::wcout << L"\nWMIC Context Summary:" << std::endl;
         }
-        bool osContextSuccess = ExecuteWMIQuery(
-            targetConfig,
-            BuildWqlWithOptionalWhere(L"SELECT CSName, Caption, Version, OSArchitecture, LocalDateTime, LastBootUpTime FROM Win32_OperatingSystem", presetWhereClause),
-            { L"CSName", L"Caption", L"Version", L"OSArchitecture", L"LocalDateTime", L"LastBootUpTime" },
-            false, wmiLocale, {}, securityConfig
-        );
+        success = ExecuteStructuredPreset([&]() {
+            bool osContextSuccess = ExecuteWMIQuery(
+                targetConfig,
+                BuildWqlWithOptionalWhere(L"SELECT CSName, Caption, Version, OSArchitecture, LocalDateTime, LastBootUpTime FROM Win32_OperatingSystem", presetWhereClause),
+                { L"CSName", L"Caption", L"Version", L"OSArchitecture", L"LocalDateTime", L"LastBootUpTime" },
+                false, wmiLocale, {}, securityConfig
+            );
 
-        bool computerContextSuccess = ExecuteWMIQuery(
-            targetConfig,
-            BuildWqlWithOptionalWhere(L"SELECT Domain, PartOfDomain, UserName FROM Win32_ComputerSystem", presetWhereClause),
-            { L"Domain", L"PartOfDomain", L"UserName" },
-            false, wmiLocale, {}, securityConfig
-        );
+            bool computerContextSuccess = ExecuteWMIQuery(
+                targetConfig,
+                BuildWqlWithOptionalWhere(L"SELECT Domain, PartOfDomain, UserName FROM Win32_ComputerSystem", presetWhereClause),
+                { L"Domain", L"PartOfDomain", L"UserName" },
+                false, wmiLocale, {}, securityConfig
+            );
 
-        success = osContextSuccess && computerContextSuccess;
+            return osContextSuccess && computerContextSuccess;
+        });
     }
     else if (cmd == L"qfe") {
         if (presetArgTailIndex < argc) {
@@ -1288,24 +1480,25 @@ int wmain(int argc, wchar_t* argv[]) {
         if (g_outputOptions.format == OutputFormat::Table) {
             std::wcout << L"\nSerial and Logical Ports:" << std::endl;
         }
-        bool serialPortsSuccess = ExecuteWMIQuery(
-            targetConfig,
-            BuildWqlWithOptionalWhere(L"SELECT DeviceID, Name, Description, Status, MaxBaudRate FROM Win32_SerialPort", presetWhereClause),
-            { L"DeviceID", L"Name", L"Description", L"Status", L"MaxBaudRate" },
-            false, wmiLocale, { L"Port", L"Name", L"Description", L"Status", L"Max Baud" }, securityConfig
-        );
+        success = ExecuteStructuredPreset([&]() {
+            bool serialPortsSuccess = ExecuteWMIQuery(
+                targetConfig,
+                BuildWqlWithOptionalWhere(L"SELECT DeviceID, Name, Description, Status, MaxBaudRate FROM Win32_SerialPort", presetWhereClause),
+                { L"DeviceID", L"Name", L"Description", L"Status", L"MaxBaudRate" },
+                false, wmiLocale, { L"Port", L"Name", L"Description", L"Status", L"Max Baud" }, securityConfig
+            );
 
-        if (g_outputOptions.format == OutputFormat::Table) {
-            std::wcout << L"Physical Port Connectors:" << std::endl;
-        }
-        bool connectorsSuccess = ExecuteWMIQuery(
-            targetConfig,
-            BuildWqlWithOptionalWhere(L"SELECT Tag, PortType, ExternalReferenceDesignator, InternalReferenceDesignator FROM Win32_PortConnector", presetWhereClause),
-            { L"Tag", L"PortType", L"ExternalReferenceDesignator", L"InternalReferenceDesignator" },
-            false, wmiLocale, { L"Tag", L"Port Type", L"External Ref", L"Internal Ref" }, securityConfig
-        );
-
-        success = serialPortsSuccess && connectorsSuccess;
+            if (g_outputOptions.format == OutputFormat::Table) {
+                std::wcout << L"Physical Port Connectors:" << std::endl;
+            }
+            bool connectorsSuccess = ExecuteWMIQuery(
+                targetConfig,
+                BuildWqlWithOptionalWhere(L"SELECT Tag, PortType, ExternalReferenceDesignator, InternalReferenceDesignator FROM Win32_PortConnector", presetWhereClause),
+                { L"Tag", L"PortType", L"ExternalReferenceDesignator", L"InternalReferenceDesignator" },
+                false, wmiLocale, { L"Tag", L"Port Type", L"External Ref", L"Internal Ref" }, securityConfig
+            );
+            return serialPortsSuccess && connectorsSuccess;
+        });
     }
     else if (cmd == L"sys") {
         if (presetArgTailIndex < argc) {
@@ -1313,27 +1506,28 @@ int wmain(int argc, wchar_t* argv[]) {
             if (coInitialized) CoUninitialize();
             return EXIT_BAD_ARGS;
         }
-        bool computerSuccess = ExecuteWMIQuery(
-            targetConfig,
-            BuildWqlWithOptionalWhere(L"SELECT Manufacturer, Model, SystemType FROM Win32_ComputerSystem", presetWhereClause),
-            { L"Manufacturer", L"Model", L"SystemType" },
-            false,
-            wmiLocale,
-            { L"Manufacturer", L"Model", L"System Type" },
-            securityConfig
-        );
+        success = ExecuteStructuredPreset([&]() {
+            bool computerSuccess = ExecuteWMIQuery(
+                targetConfig,
+                BuildWqlWithOptionalWhere(L"SELECT Manufacturer, Model, SystemType FROM Win32_ComputerSystem", presetWhereClause),
+                { L"Manufacturer", L"Model", L"SystemType" },
+                false,
+                wmiLocale,
+                { L"Manufacturer", L"Model", L"System Type" },
+                securityConfig
+            );
 
-        bool biosSuccess = ExecuteWMIQuery(
-            targetConfig,
-            BuildWqlWithOptionalWhere(L"SELECT SMBIOSBIOSVersion, SerialNumber FROM Win32_BIOS", presetWhereClause),
-            { L"SMBIOSBIOSVersion", L"SerialNumber" },
-            false,
-            wmiLocale,
-            { L"BIOS Version", L"Serial Number" },
-            securityConfig
-        );
-
-        success = computerSuccess && biosSuccess;
+            bool biosSuccess = ExecuteWMIQuery(
+                targetConfig,
+                BuildWqlWithOptionalWhere(L"SELECT SMBIOSBIOSVersion, SerialNumber FROM Win32_BIOS", presetWhereClause),
+                { L"SMBIOSBIOSVersion", L"SerialNumber" },
+                false,
+                wmiLocale,
+                { L"BIOS Version", L"Serial Number" },
+                securityConfig
+            );
+            return computerSuccess && biosSuccess;
+        });
     }
     else if (cmd == L"process") {
         if (presetArgTailIndex < argc) {
@@ -1635,6 +1829,11 @@ int wmain(int argc, wchar_t* argv[]) {
         return EXIT_BAD_ARGS;
     }
     else {
+        if (!cmd.empty() && (cmd.front() == L'-' || cmd.front() == L'/')) {
+            std::wcerr << L"[!] Unknown option: " << argv[argIndex] << std::endl;
+            if (coInitialized) CoUninitialize();
+            return EXIT_BAD_ARGS;
+        }
         std::wcerr << L"[!] Unknown command: " << cmd << std::endl;
         if (coInitialized) CoUninitialize();
         return EXIT_UNKNOWN_COMMAND;

@@ -35,13 +35,23 @@
 #define AWK_CONTEXT_HPP
 
 #include "value.hpp"
+#include <cstdio>
+#include <fstream>
+#include <istream>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 struct AwkRule {
     std::string pattern;
     std::string action;
+};
+
+struct AwkFunction {
+    std::string name;
+    std::vector<std::string> parameters;
+    std::string body;
 };
 
 struct AwkOptions {
@@ -62,6 +72,7 @@ struct AwkOptions {
     std::string begin_action = "";          // -B
     std::string end_action = "";            // -E
     std::vector<AwkRule> rules;
+    std::map<std::string, AwkFunction> functions;
     std::map<std::string, Value> user_vars; // -v
     std::vector<std::string> source_scripts;// -e / --source
     bool posix_mode = false;
@@ -75,6 +86,9 @@ struct AwkOptions {
     bool dump_variables = false;
     bool pretty_print = false;
     bool profile = false;
+    std::string dump_variables_file = "awkvars.out";
+    std::string pretty_print_file;
+    std::string profile_file = "awkprof.out";
     bool end_of_options = false;
     std::vector<std::string> files;
     std::vector<std::string> object_sources;
@@ -84,8 +98,8 @@ struct AwkOptions {
 class ScriptLoader {
 public:
     [[nodiscard]] std::string CleanLiteral(const std::string& raw) const;
-    void ParseInlineScript(const std::string& script_text, AwkOptions& options) const;
-    [[nodiscard]] bool LoadScriptFile(const std::string& path, AwkOptions& options) const;
+    [[nodiscard]] bool ParseInlineScript(const std::string& script_text, AwkOptions& options, std::string& error) const;
+    [[nodiscard]] bool LoadScriptFile(const std::string& path, AwkOptions& options, std::string& error) const;
 };
 
 struct RecordContext {
@@ -103,6 +117,24 @@ struct RecordContext {
     // Runtime state & variable scoping (Suggestion 3 & 7)
     std::map<std::string, Value> global_vars;
     std::vector<std::map<std::string, Value>> local_scopes;
+    std::vector<std::map<std::string, Value*>> local_aliases;
+    std::map<std::string, long long> profile_counts;
+    bool exit_requested = false;
+    bool next_requested = false;
+    bool break_requested = false;
+    bool continue_requested = false;
+    bool return_requested = false;
+    Value return_value;
+    int exit_status = 0;
+    std::vector<bool> range_active;
+    std::istream* current_input = nullptr;
+
+    enum class GetlineSource { Current, File, Command };
+    [[nodiscard]] int getline_next(const std::string& variable, GetlineSource source,
+                                   const std::string& source_name);
+    void write_output(const std::string& text, const std::string& destination, bool append, bool pipe);
+    [[nodiscard]] bool close_destination(const std::string& destination);
+    ~RecordContext();
 
     // Stream aggregations (Improvement 4)
     std::vector<double> stream_data;
@@ -115,14 +147,24 @@ struct RecordContext {
 
     void push_scope();
     void pop_scope();
+    Value* find_var(const std::string& name);
+    void bind_alias(const std::string& name, Value* value);
+    Value* ensure_var(const std::string& name);
     void set_local_var(const std::string& name, const Value& val);
     void set_var(const std::string& name, const Value& val);
     void set_nested_var(const std::string& base_var, const std::vector<std::string>& keys, const Value& val);
+    void initialize_variables(const AwkOptions& options);
 
     static std::vector<std::string> ParseCsvLine(const std::string& line, char delim = ',');
 
     void load(const std::string& line, const AwkOptions& options, long long rec_nr, long long rec_fnr, const std::string& fname);
     [[nodiscard]] Value resolve(const std::string& raw_token) const;
+
+private:
+    std::map<std::string, std::unique_ptr<std::ifstream>> input_files;
+    std::map<std::string, FILE*> input_pipes;
+    std::map<std::string, std::unique_ptr<std::ofstream>> output_files;
+    std::map<std::string, FILE*> output_pipes;
 };
 
 #endif // AWK_CONTEXT_HPP

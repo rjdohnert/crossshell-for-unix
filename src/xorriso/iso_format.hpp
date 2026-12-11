@@ -5,26 +5,33 @@
 constexpr UINT32 ISO_SECTOR_SIZE = 2048;
 constexpr UINT32 ISO_SYSTEM_AREA_SECTORS = 16;
 constexpr UINT64 ISO_PVD_OFFSET = static_cast<UINT64>(ISO_SYSTEM_AREA_SECTORS) * ISO_SECTOR_SIZE;
-constexpr UINT32 IO_BUFFER_SIZE = 1024 * 1024;
+constexpr UINT32 IO_BUFFER_SIZE = 64 * 1024;
+constexpr uint32_t ISO_MAX_FILE_SIZE = UINT32_MAX;
 
 #pragma pack(push, 1)
 
 struct BothEndian16 {
     uint16_t lsb;
     uint16_t msb;
-    void set(uint16_t val) {
-        lsb = val;
-        msb = _byteswap_ushort(val);
+
+    void set(uint16_t value) {
+        lsb = value;
+        msb = _byteswap_ushort(value);
     }
+
+    bool valid() const { return msb == _byteswap_ushort(lsb); }
 };
 
 struct BothEndian32 {
     uint32_t lsb;
     uint32_t msb;
-    void set(uint32_t val) {
-        lsb = val;
-        msb = _byteswap_ulong(val);
+
+    void set(uint32_t value) {
+        lsb = value;
+        msb = _byteswap_ulong(value);
     }
+
+    bool valid() const { return msb == _byteswap_ulong(lsb); }
 };
 
 struct IsoDateTimePVD {
@@ -98,3 +105,6 @@ struct IsoDirRecordHeader {
 };
 
 #pragma pack(pop)
+
+static_assert(sizeof(IsoPrimaryVolumeDescriptor) == ISO_SECTOR_SIZE, "PVD must occupy one sector");
+static_assert(sizeof(IsoDirRecordHeader) == 33, "directory record header size is fixed");

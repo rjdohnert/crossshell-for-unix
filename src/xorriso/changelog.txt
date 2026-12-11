@@ -1,0 +1,31 @@
+xorriso 5.3.0 (2026-11-20)
+==========================
+
+Hardened and extended:
+- Enforce ISO-9660 Level 1 filename and extension limits and Level 2 limits.
+- Add Joliet supplementary descriptors, path tables, directory trees, Unicode,
+  and original-case filename restoration during extraction.
+- Add selected Rock Ridge records (SP, ER, and NM) for original-name
+  interoperability and extraction fallback.
+- Extract into a staging directory and publish atomically only after success;
+  malformed input no longer leaves a partial target tree.
+- Add malformed-volume fuzz checks, Unicode and long-name round trips, Windows
+  mount interoperability, atomic-failure coverage, and Rock Ridge fallback.
+- Document the deliberate exclusions for POSIX Rock Ridge metadata, UDF,
+  hybrid, boot, multi-session, and optical-device features.
+
+xorriso 5.2.0 (2026-11-20)
+==========================
+
+New and fixed:
+- Generate valid ISO-9660 primary descriptors, root records, path tables,
+  directory records, empty directories, empty files, and sector-aligned data.
+- Add ISO-9660 Level 1/2 filename selection with deterministic collision handling.
+- Add strict Win32 read, write, seek, flush, and image-bound checks.
+- Harden extraction against malformed records, oversized reads, cycles, reparse
+  points, path separators, absolute names, and directory traversal.
+- Reject unsupported or conflicting command-line options and missing values.
+- Add complete build/extract/inspect, malformed-image, and CLI regression tests.
+- Replace direct-I/O claims with reliable buffered I/O suitable for arbitrary images.
+- Document the exact supported ISO subset and unsupported extension features.
+- Ensure all build entry points install xorriso.exe in the repository bin directory.

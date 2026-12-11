@@ -34,13 +34,13 @@ echo No suitable C compiler found (clang, cl.exe, or gcc required).
 set RESULT=1
 goto done
 :clang
-clang -std=c99 -O2 -o "%TOOL_NAME%.exe" %SOURCE_FILES% -ladvapi32 
+clang -std=c17 -O2 -municode -o "%TOOL_NAME%.exe" %SOURCE_FILES% -ladvapi32
 goto compiled
 :msvc
 cl.exe /nologo /std:c17 /O2 "/Fe:%TOOL_NAME%.exe" %SOURCE_FILES% advapi32.lib 
 goto compiled
 :gcc
-gcc -std=c99 -O2   -o "%TOOL_NAME%.exe" %SOURCE_FILES% -ladvapi32 
+gcc -std=c17 -O2 -municode -o "%TOOL_NAME%.exe" %SOURCE_FILES% -ladvapi32
 :compiled
 set RESULT=%errorlevel%
 if not "%RESULT%"=="0" goto done

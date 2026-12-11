@@ -1,0 +1,3 @@
+10 EXEC = 42
+20 x = EXEC + 1
+30 PRINT x

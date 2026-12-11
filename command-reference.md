@@ -86,6 +86,7 @@ This is a brief overview of the tools in CrossShell for UNIX. For in-depth docum
 - [`chmod`](docs/chmod.md) — Changes file permissions and ACL masks.
 - [`chown`](docs/chown.md) — Changes a file's owner and group.
 - [`chroot`](docs/chroot.md) — Runs a command in a different root directory.
+- [`commander`](docs/commander.md) — Provides a Norton Commander-style dual-pane console file manager with streaming text/hex viewer, built-in CC Edit editor, and color themes.
 - [`compress`](docs/compress.md) — Compresses files using classic Unix-style LZW format.
 - [`cp`](docs/cp.md) — Copies files and directories.
 - [`cpio`](docs/cpio.md) — Archives and extracts files in cpio format.
@@ -186,7 +187,6 @@ This is a brief overview of the tools in CrossShell for UNIX. For in-depth docum
 - [`handles`](docs/handles.md) — Reports per-process handle counts with filtering, sorting, limiting, and structured output.
 - [`kill`](docs/kill.md) — Terminates running processes by PID.
 - [`killall`](docs/killall.md) — Terminates all matching processes by executable name.
-- [`ksh`](docs/ksh.md) — Starts or runs the Korn shell (ksh93-compatible native Win32 shell).
 - [`ltrace`](docs/ltrace.md) — Intercepts and logs DLL function calls made by a process using software breakpoints and the Windows debug API.
 - [`newshell`](docs/newshell.md) — Launches a new Windows Terminal or conhost session in a chosen directory with optional elevation.
 - [`nice`](docs/nice.md) — Runs a command with an adjusted process scheduling priority.
@@ -212,15 +212,14 @@ This is a brief overview of the tools in CrossShell for UNIX. For in-depth docum
 - [`strace`](docs/strace.md) — Traces system calls made by a process.
 - [`supervisord`](docs/supervisord.md) — Runs and controls configured background programs with restart policy and service mode.
 - [`suspend`](docs/suspend.md) — Suspends or resumes processes by PID.
-- [`tcsh`](docs/tcsh.md) — Starts or runs the C shell (tcsh-compatible native shell).
 - [`test`](docs/test.md) — Evaluates conditional expressions and returns a status code.
+- [`xsh`](docs/xsh.md) — Provides integrated native CMD and POSIX-mode shell, batch, and script execution on Windows.
 - [`threads`](docs/threads.md) — Reports per-process thread counts with filtering, sorting, minimum-count selection, and structured output.
 - [`true`](docs/true.md) — Exits with a zero success status.
 - [`typeset`](docs/typeset.md) — Sets shell variable attributes and data types.
 - [`ulimit`](docs/ulimit.md) — Reports process resource usage or launches a child under Windows Job Object limits.
 - [`watch`](docs/watch.md) — Repeatedly runs a command and refreshes its output in the console.
 - [`yes`](docs/yes.md) — Repeatedly writes `y` or a supplied string until interrupted.
-- [`zsh`](docs/zsh.md) — Starts or runs the Z shell with prompt customization, job control, arrays, and arithmetic evaluation.
 
 ---
 

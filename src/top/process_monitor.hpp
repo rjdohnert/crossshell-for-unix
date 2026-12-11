@@ -32,6 +32,9 @@ private:
     DWORD originalConsoleMode = 0;
     bool consoleModeSaved = false;
     bool cursorHidden = false;
+    int renderedRows = 0;
+    int renderedWidth = 0;
+    int ConsoleWidth() const;
 
     // Helper: Convert FILETIME to 100ns units
     static uint64_t FileTimeToUint64(const FILETIME& ft);

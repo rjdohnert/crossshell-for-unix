@@ -11,7 +11,11 @@ int Yum_Upgrade(const YumContext* ctx, const wchar_t* const packages[], int coun
         args[n++] = L"upgrade";
         args[n++] = L"--all";
         args[n++] = L"--include-unknown";
-        if (ctx->assume_yes) args[n++] = L"--silent";
+        if (ctx->assume_yes) {
+            args[n++] = L"--accept-package-agreements";
+            args[n++] = L"--accept-source-agreements";
+            args[n++] = L"--silent";
+        }
 
         return ExecuteWinget(ctx, args, n);
     }
@@ -33,7 +37,11 @@ int Yum_Upgrade(const YumContext* ctx, const wchar_t* const packages[], int coun
         size_t n = 0;
         args[n++] = L"upgrade";
         args[n++] = package;
-        if (ctx->assume_yes) args[n++] = L"--silent";
+        if (ctx->assume_yes) {
+            args[n++] = L"--accept-package-agreements";
+            args[n++] = L"--accept-source-agreements";
+            args[n++] = L"--silent";
+        }
 
         int res = ExecuteWinget(ctx, args, n);
         if (res != 0) overallStatus = res;
@@ -46,9 +54,10 @@ int Yum_CheckUpdate(const YumContext* ctx) {
     wprintf(L"Loaded plugins: fastestmirror, native-wua\n");
     wprintf(L"Checking for available application and system updates...\n\n");
 
-    const wchar_t* args[] = { L"upgrade" };
-    ExecuteWinget(ctx, args, 1);
+    const wchar_t* args[] = { L"list", L"--upgrade-available" };
+    int wingetStatus = ExecuteWinget(ctx, args, 2);
 
     wprintf(L"\n");
-    return Yum_UpdateWindows(ctx);
+    int windowsStatus = Yum_UpdateWindows(ctx);
+    return windowsStatus != 0 ? windowsStatus : wingetStatus;
 }

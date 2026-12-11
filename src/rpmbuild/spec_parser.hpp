@@ -51,7 +51,7 @@ public:
     bool parseFile(const fs::path& specPath);
 
 private:
-    void parseDependencyList(const std::string& line, std::vector<DependencySpec>& list);
+    bool parseDependencyList(const std::string& line, std::vector<DependencySpec>& list, std::string& error);
 
-    void parseFileDirective(const std::string& line);
+    bool parseFileDirective(const std::string& line, std::string& error);
 };

@@ -40,8 +40,8 @@
 namespace PortModule {
 
 std::vector<std::string> parse_pe_import_dlls(const std::string& exe_path);
-void resolve_pe_dll_dependencies(const std::string& msys_root, const std::string& subsystem, const std::string& exe_path);
-void run_gnu_port(const std::vector<std::string>& args);
+bool resolve_pe_dll_dependencies(const std::string& msys_root, const std::string& subsystem, const std::string& exe_path);
+int run_gnu_port(const std::vector<std::string>& args);
 
 } // namespace PortModule
 

@@ -77,19 +77,29 @@ void HpUxTopEngine::Update() {
     uint64_t curKernel = FileTimeToUint64(kernel);
     uint64_t curUser = FileTimeToUint64(user);
 
-    uint64_t deltaKernel = curKernel - prevSystemCpu.kernel;
-    uint64_t deltaUser = curUser - prevSystemCpu.user;
-    uint64_t deltaIdle = curIdle - prevSystemCpu.idle;
-    uint64_t deltaTotal = deltaKernel + deltaUser;
+    uint64_t deltaKernel = curKernel >= prevSystemCpu.kernel
+        ? curKernel - prevSystemCpu.kernel : 0;
+    uint64_t deltaUser = curUser >= prevSystemCpu.user
+        ? curUser - prevSystemCpu.user : 0;
+    uint64_t deltaIdle = curIdle >= prevSystemCpu.idle
+        ? curIdle - prevSystemCpu.idle : 0;
+    uint64_t nonIdleKernel = deltaKernel >= deltaIdle ? deltaKernel - deltaIdle : 0;
+    uint64_t deltaTotal = nonIdleKernel + deltaUser + deltaIdle;
 
     prevSystemCpu.idle = curIdle;
     prevSystemCpu.kernel = curKernel;
     prevSystemCpu.user = curUser;
 
-    uint64_t actualKernel = (deltaKernel >= deltaIdle) ? (deltaKernel - deltaIdle) : 0;
     double cpuUser = (deltaTotal > 0) ? (deltaUser * 100.0 / deltaTotal) : 0.0;
-    double cpuSys = (deltaTotal > 0) ? (actualKernel * 100.0 / deltaTotal) : 0.0;
+    double cpuSys = (deltaTotal > 0) ? (nonIdleKernel * 100.0 / deltaTotal) : 0.0;
     double cpuIdle = (deltaTotal > 0) ? (deltaIdle * 100.0 / deltaTotal) : 0.0;
+    double cpuReported = cpuUser + cpuSys + cpuIdle;
+    if (cpuReported > 0.0 && std::fabs(cpuReported - 100.0) > 0.01) {
+        double correction = 100.0 / cpuReported;
+        cpuUser *= correction;
+        cpuSys *= correction;
+        cpuIdle *= correction;
+    }
 
     UniqueHandle snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (!snap.isValid()) {
@@ -113,7 +123,8 @@ void HpUxTopEngine::Update() {
             rec.pri = pe.pcPriClassBase;
             rec.nice = (rec.pri > 8) ? -(rec.pri - 8) : (8 - rec.pri);
 
-            UniqueHandle hProc = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pe.th32ProcessID);
+            UniqueHandle hProc = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
 
             if (hProc.isValid()) {
                 FILETIME ftCreate, ftExit, ftKernel, ftUser;
@@ -130,7 +141,9 @@ void HpUxTopEngine::Update() {
                         previous->second.creationTime == creationTime &&
                         pTotal >= previous->second.cpuTime && deltaTotal > 0) {
                         uint64_t pDelta = pTotal - previous->second.cpuTime;
-                        rec.cpuPct = (pDelta * 100.0) / deltaTotal;
+                        double cores = (std::max)(1u, std::thread::hardware_concurrency());
+                        rec.cpuPct = (pDelta * 100.0) / (deltaTotal * cores);
+                        rec.cpuPct = std::clamp(rec.cpuPct, 0.0, 100.0);
                     }
                 }
 
@@ -142,6 +155,10 @@ void HpUxTopEngine::Update() {
                 }
                 rec.user = GetProcessUser(hProc);
                 rec.activity = (rec.cpuPct > 0.5) ? "active" : "idle";
+            } else {
+                DWORD error = GetLastError();
+                rec.user = error == ERROR_ACCESS_DENIED ? "<restricted>" : "-";
+                rec.activity = "unavailable";
             }
 
             if (userFilter.empty() || rec.user == userFilter) {
@@ -176,29 +193,60 @@ void HpUxTopEngine::Update() {
             break;
     }
 
+    std::cout << "\033[H";
     RenderHeader(records, cpuUser, cpuSys, cpuIdle);
 
+    const int width = ConsoleWidth();
+    const bool compact = width < 120;
     std::cout << "\033[7m";
-    std::cout << std::right << std::setw(6) << "PID" << " " << std::left << std::setw(12) << "USERNAME"
-              << " " << std::right << std::setw(3) << "PRI" << " " << std::setw(4) << "NICE"
-              << " " << std::setw(7) << "SIZE" << " " << std::setw(7) << "RES"
-              << " " << std::left << std::setw(8) << "ACTIVITY" << " " << std::right << std::setw(7) << "TIME"
-              << " " << std::setw(6) << "%CPU" << "  " << std::left << std::setw(16) << "COMMAND" << "\r\n";
+    if (compact) {
+        std::cout << std::right << std::setw(6) << "PID" << " "
+                  << std::right << std::setw(7) << "MEM" << " "
+                  << std::right << std::setw(6) << "%CPU" << "  "
+                  << std::left << "COMMAND\r\n";
+    } else {
+        std::cout << std::right << std::setw(6) << "PID" << " " << std::left << std::setw(12) << "USERNAME"
+                  << " " << std::right << std::setw(3) << "PRI" << " " << std::setw(4) << "NICE"
+                  << " " << std::setw(7) << "SIZE" << " " << std::setw(7) << "RES"
+                  << " " << std::left << std::setw(8) << "ACTIVITY" << " " << std::right << std::setw(7) << "TIME"
+                  << " " << std::setw(6) << "%CPU" << "  " << std::left << std::setw(16) << "COMMAND" << "\r\n";
+    }
     std::cout << "\033[0m";
 
     int displayed = 0;
+    int rendered = 0;
     for (const auto& p : records) {
         if (++displayed > maxDisplayCount) break;
 
-        std::cout << std::right << std::setw(6) << p.pid << " " << std::left << std::setw(12)
-                  << p.user.substr(0, 12) << " " << std::right << std::setw(3) << p.pri << " "
-                  << std::setw(4) << p.nice << " " << std::setw(7) << FormatBytes(p.sizeKb) << " "
-                  << std::setw(7) << FormatBytes(p.resKb) << " " << std::left << std::setw(8)
-                  << p.activity << " " << std::right << std::setw(7) << FormatTime(p.cpuTimeMs / 1000)
-                  << " " << std::fixed << std::setprecision(2) << std::setw(6) << p.cpuPct
-                  << "  " << std::left << std::setw(16) << p.command.substr(0, 16) << "\r\n";
+        if (compact) {
+            const size_t commandWidth =
+                static_cast<size_t>((std::max)(6, width - 32));
+            std::cout << std::right << std::setw(6) << p.pid << " "
+                      << std::setw(7) << FormatBytes(p.resKb) << " "
+                      << std::fixed << std::setprecision(1) << std::setw(6)
+                      << p.cpuPct << "  " << std::left
+                      << p.command.substr(0, commandWidth) << "\r\n";
+        } else {
+            const size_t commandWidth =
+                static_cast<size_t>((std::max)(8, width - 78));
+            std::cout << std::right << std::setw(6) << p.pid << " " << std::left << std::setw(12)
+                      << p.user.substr(0, 12) << " " << std::right << std::setw(3) << p.pri << " "
+                      << std::setw(4) << p.nice << " " << std::setw(7) << FormatBytes(p.sizeKb) << " "
+                      << std::setw(7) << FormatBytes(p.resKb) << " " << std::left << std::setw(8)
+                      << p.activity << " " << std::right << std::setw(7) << FormatTime(p.cpuTimeMs / 1000)
+                      << " " << std::fixed << std::setprecision(2) << std::setw(6) << p.cpuPct
+                      << "  " << std::left
+                      << p.command.substr(0, commandWidth) << "\r\n";
+        }
+        rendered++;
     }
 
-    std::cout << "\033[J";
+    rendered += compact ? 6 : 8;
+    if (renderedRows > rendered) {
+        for (int row = rendered; row < renderedRows; ++row)
+            std::cout << "\033[2K\r\n";
+    }
+    renderedRows = rendered;
+    renderedWidth = width;
     std::cout.flush();
 }

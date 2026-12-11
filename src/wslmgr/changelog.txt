@@ -1,0 +1,18 @@
+wslmgr 4.5.0 (2026-11-30)
+=========================
+
+Hardened and tested:
+- Resolve control collisions by assigning X to terminate and V to convert to WSL2.
+- Propagate WSL failures for distribution, process, and online-catalog loading.
+- Report shutdown, update, and rollback results with exit codes and diagnostics.
+- Validate filesystem paths and existing-file state without throwing exceptions.
+- Preserve distribution names and process commands while tolerating localized WSL
+  output, headers, CRLF line endings, diagnostics, and variable whitespace.
+- Validate wslc container identifiers and reject unsafe command arguments.
+- Add non-interactive --help and --version command-line options.
+- Add --self-test-ui to render every tab and validate mouse hitboxes and scroll
+  bounds without requiring WSL or an interactive terminal.
+- Add parser, argument, path, CLI integration, and UI smoke regression tests.
+- Update the built-in help and documentation to match all current controls.
+
+The normal build entry points install wslmgr.exe into the repository bin directory.

@@ -1,46 +1,88 @@
 #include "command_line_escaping.h"
-#include "yum_context.h"
 
-void AppendEscapedArgument(wchar_t* buffer, size_t bufferSize, const wchar_t* arg) {
-    if (buffer[0] != L'\0') {
-        wcsncat_s(buffer, bufferSize, L" ", _TRUNCATE);
+static bool AppendCharacter(wchar_t* buffer, size_t bufferSize, size_t* length, wchar_t ch) {
+    if (*length >= bufferSize - 1) {
+        return false;
+    }
+    buffer[(*length)++] = ch;
+    buffer[*length] = L'\0';
+    return true;
+}
+
+static bool AppendBackslashes(wchar_t* buffer, size_t bufferSize, size_t* length, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (!AppendCharacter(buffer, bufferSize, length, L'\\')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool AppendEscapedArgument(wchar_t* buffer, size_t bufferSize, const wchar_t* arg) {
+    if (!buffer || bufferSize == 0 || !arg) {
+        return false;
     }
 
-    bool needsQuotes = (wcslen(arg) == 0) || (wcschr(arg, L' ') != NULL) || (wcschr(arg, L'\t') != NULL);
-
-    if (!needsQuotes) {
-        wcsncat_s(buffer, bufferSize, arg, _TRUNCATE);
-        return;
+    size_t originalLength = 0;
+    while (originalLength < bufferSize && buffer[originalLength] != L'\0') {
+        ++originalLength;
+    }
+    if (originalLength == bufferSize) {
+        return false;
     }
 
-    wcsncat_s(buffer, bufferSize, L"\"", _TRUNCATE);
+    size_t length = originalLength;
+    bool needsQuotes = (*arg == L'\0') || (wcschr(arg, L' ') != NULL) ||
+                       (wcschr(arg, L'\t') != NULL) || (wcschr(arg, L'"') != NULL);
+    bool success = true;
 
-    for (const wchar_t* p = arg; *p != L'\0'; ++p) {
-        unsigned int numBackslashes = 0;
+    if (length > 0) {
+        success = AppendCharacter(buffer, bufferSize, &length, L' ');
+    }
+    if (success && needsQuotes) {
+        success = AppendCharacter(buffer, bufferSize, &length, L'"');
+    }
+
+    for (const wchar_t* p = arg; success && *p != L'\0';) {
+        size_t backslashes = 0;
         while (*p == L'\\') {
-            numBackslashes++;
-            p++;
+            ++backslashes;
+            ++p;
         }
 
         if (*p == L'\0') {
-            for (unsigned int i = 0; i < numBackslashes * 2; ++i) {
-                wcsncat_s(buffer, bufferSize, L"\\", _TRUNCATE);
+            success = AppendBackslashes(buffer, bufferSize, &length, backslashes);
+            if (success && needsQuotes) {
+                success = AppendBackslashes(buffer, bufferSize, &length, backslashes);
             }
             break;
-        } else if (*p == L'\"') {
-            for (unsigned int i = 0; i < numBackslashes * 2 + 1; ++i) {
-                wcsncat_s(buffer, bufferSize, L"\\", _TRUNCATE);
+        }
+
+        if (needsQuotes && *p == L'"') {
+            success = AppendBackslashes(buffer, bufferSize, &length, backslashes);
+            if (success) {
+                success = AppendBackslashes(buffer, bufferSize, &length, backslashes);
             }
-            wcsncat_s(buffer, bufferSize, L"\"", _TRUNCATE);
+            if (success) {
+                success = AppendCharacter(buffer, bufferSize, &length, L'\\');
+            }
+            if (success) {
+                success = AppendCharacter(buffer, bufferSize, &length, *p++);
+            }
         } else {
-            for (unsigned int i = 0; i < numBackslashes; ++i) {
-                wcsncat_s(buffer, bufferSize, L"\\", _TRUNCATE);
+            success = AppendBackslashes(buffer, bufferSize, &length, backslashes);
+            if (success) {
+                success = AppendCharacter(buffer, bufferSize, &length, *p++);
             }
-            wchar_t ch[2] = { *p, L'\0' };
-            wcsncat_s(buffer, bufferSize, ch, _TRUNCATE);
         }
     }
 
-    wcsncat_s(buffer, bufferSize, L"\"", _TRUNCATE);
-}
+    if (success && needsQuotes) {
+        success = AppendCharacter(buffer, bufferSize, &length, L'"');
+    }
 
+    if (!success) {
+        buffer[originalLength] = L'\0';
+    }
+    return success;
+}

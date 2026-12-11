@@ -1,5 +1,27 @@
 awk changes
 
+2026-12-05
+- Added user-defined scalar and array-reference functions, recursion, return,
+  and extra function parameters as local variables.
+- Added pattern ranges; current-input, file, and command getline; print/printf
+  file redirection; command pipelines; and close().
+- Expanded ERE compatibility with POSIX bracket classes and AWK word boundary
+  escapes, and added an optional GNU awk differential fixture.
+- Strengthened -M integer bignum behavior with exact modulo, integer powers,
+  division of exactly divisible integers, and direct decimal printf formatting. This remains an
+  integer backend and does not provide gawk MPFR parity.
+- Reworked program validation and option handling so malformed source and
+  missing option operands fail with a nonzero exit status.
+- Added control flow, expression precedence, concatenation, arithmetic,
+  regex, array, function, and printf behavior needed by the documented
+  AWK language subset.
+- Implemented meaningful compatibility, sandbox, locale, non-decimal,
+  bignum, variable dump, pretty-print, profile, include, and load options.
+- Hardened bounded printf handling, runtime error reporting, missing
+  input/object failures, UTF-8 argument handling, and atomic in-place editing.
+- Added a strict warning build plus comprehensive PowerShell tests and
+  fixtures; installed the resulting awk.exe in bin/.
+
 2026-11-14
 - Added ordered pattern/action rule handling so a program can contain multiple
   rules and every matching rule executes for each input record.

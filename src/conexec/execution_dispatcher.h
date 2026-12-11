@@ -12,7 +12,7 @@ public:
     static int Execute(const RunconConfig& cfg);
 
 private:
-    static void ProcessOutputDispositions(
+    static bool ProcessOutputDispositions(
         const RunconConfig& cfg,
         const fs::path& stageDir,
         const fs::path& destDir,

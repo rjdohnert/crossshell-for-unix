@@ -32,7 +32,18 @@
  */
 
 #include "autotool_app.hpp"
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
 
 int main(int argc, char* argv[]) {
-    return AutotoolApp::run(argc, argv);
+    try {
+        return AutotoolApp::run(argc, argv);
+    } catch (const std::filesystem::filesystem_error& error) {
+        std::cerr << "autotool: filesystem error: " << error.what() << "\n";
+    } catch (const std::ios_base::failure& error) {
+        std::cerr << "autotool: I/O error: " << error.what() << "\n";
+    }
+    return EXIT_FAILURE;
 }

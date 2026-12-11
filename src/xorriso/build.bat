@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 set TOOL_NAME=xorriso
-set SOURCE_FILES=iso_builder.cpp iso_codec.cpp iso_extractor.cpp iso_inspector.cpp option_parser.cpp page_aligned_buffer.cpp win32_handle.cpp xorriso_app.cpp xorriso.cpp
+set SOURCE_FILES=iso_builder.cpp iso_codec.cpp iso_extractor.cpp iso_inspector.cpp option_parser.cpp win32_handle.cpp xorriso_app.cpp xorriso.cpp
 set NO_INSTALL=0
 set CLEAN=0
 :parse
@@ -34,13 +34,13 @@ echo No suitable C++ compiler found (clang++, cl.exe, or g++ required).
 set RESULT=1
 goto done
 :clang
-clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "%TOOL_NAME%.exe" %SOURCE_FILES% 
+clang++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "%TOOL_NAME%.exe" %SOURCE_FILES%
 goto compiled
 :msvc
-cl.exe /nologo /std:c++17 /O2 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:%TOOL_NAME%.exe" %SOURCE_FILES% 
+cl.exe /nologo /std:c++17 /O2 /W4 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:%TOOL_NAME%.exe" %SOURCE_FILES%
 goto compiled
 :gcc
-g++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX   -o "%TOOL_NAME%.exe" %SOURCE_FILES% 
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "%TOOL_NAME%.exe" %SOURCE_FILES%
 :compiled
 set RESULT=%errorlevel%
 if not "%RESULT%"=="0" goto done
@@ -48,6 +48,7 @@ if "%NO_INSTALL%"=="1" goto done
 if not exist "..\..\bin" mkdir "..\..\bin"
 copy /y "%TOOL_NAME%.exe" "..\..\bin\%TOOL_NAME%.exe" >nul
 set RESULT=%errorlevel%
+if "%RESULT%"=="0" echo [+] Installed ..\..\bin\%TOOL_NAME%.exe
 goto done
 :clean
 del /q *.obj *.o "%TOOL_NAME%.exe" *.pdb *.ilk 2>nul

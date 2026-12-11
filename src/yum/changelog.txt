@@ -1,0 +1,24 @@
+YUM Windows adapter changes
+
+- Made check-update query winget's available-upgrades list instead of running
+  an upgrade operation, keeping the command strictly read-only.
+- Command-line escaping now reports buffer exhaustion and both package
+  dispatchers stop before process creation when an argument cannot be encoded.
+- Winget and RPM dispatchers now report process-wait and exit-code retrieval
+  failures with their Win32 error codes instead of returning a default code.
+- Centralized the source-module list in build_sources.txt. The PowerShell,
+  batch, and shell builds now use that same manifest and reject missing or
+  unlisted C modules.
+- Made clean output reflect the work performed: winget source reset/update
+  failures are returned, and the adapter no longer claims to purge a local
+  installer cache that it does not manage.
+- Preserved and returned winget and Windows Update check statuses from
+  check-update/check-upgrade instead of discarding the winget result.
+- Reject excess CLI targets rather than silently dropping them, and validate
+  trailing arguments for commands that do not accept operands.
+- Explicitly reject the unsupported -q/--quiet option. --assumeyes now asks
+  winget to accept applicable package/source agreements and uses silent mode
+  for package upgrades.
+- Documented that this is a Windows winget/Windows Update adapter, with
+  companion-rpm.exe forwarding for RPM files, rather than a full Linux YUM
+  implementation.

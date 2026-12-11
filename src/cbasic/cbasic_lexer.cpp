@@ -63,8 +63,13 @@ public:
                     std::string hexStr;
                     while (std::isxdigit(static_cast<unsigned char>(peek()))) hexStr += advance();
                     if (!hexStr.empty()) {
-                        long long val = std::stoll(hexStr, nullptr, 16);
-                        tokens.push_back(makeToken(SyntaxTokenType::NUMBER, static_cast<double>(val)));
+                        int64_t val = 0;
+                        try {
+                            val = static_cast<int64_t>(std::stoull(hexStr, nullptr, 16));
+                        } catch (...) {
+                            val = 0;
+                        }
+                        tokens.push_back(makeToken(SyntaxTokenType::NUMBER, val));
                         continue;
                     }
                 } else if (peek() == 'O' || peek() == 'o') {
@@ -72,8 +77,13 @@ public:
                     std::string octStr;
                     while (peek() >= '0' && peek() <= '7') octStr += advance();
                     if (!octStr.empty()) {
-                        long long val = std::stoll(octStr, nullptr, 8);
-                        tokens.push_back(makeToken(SyntaxTokenType::NUMBER, static_cast<double>(val)));
+                        int64_t val = 0;
+                        try {
+                            val = static_cast<int64_t>(std::stoull(octStr, nullptr, 8));
+                        } catch (...) {
+                            val = 0;
+                        }
+                        tokens.push_back(makeToken(SyntaxTokenType::NUMBER, val));
                         continue;
                     }
                 }
@@ -122,14 +132,45 @@ public:
                 continue;
             }
 
+            if (c == '.') {
+                if (!std::isdigit(static_cast<unsigned char>(peek()))) {
+                    tokens.push_back(makeToken(SyntaxTokenType::DOT));
+                    continue;
+                }
+            }
+
             if (std::isdigit(c) || (c == '.' && std::isdigit(peek()))) {
+                bool hasDot = (c == '.');
                 while (std::isdigit(peek())) advance();
                 if (peek() == '.' && std::isdigit(peek(1))) {
+                    hasDot = true;
                     advance();
                     while (std::isdigit(peek())) advance();
                 }
-                double val = std::stod(source.substr(start, current - start));
-                tokens.push_back(makeToken(SyntaxTokenType::NUMBER, val));
+                if (peek() == 'e' || peek() == 'E') {
+                    hasDot = true;
+                    advance();
+                    if (peek() == '+' || peek() == '-') advance();
+                    while (std::isdigit(peek())) advance();
+                }
+                std::string numStr = source.substr(start, current - start);
+                if (hasDot) {
+                    double val = 0.0;
+                    try {
+                        val = std::stod(numStr);
+                    } catch (...) {
+                        val = 0.0;
+                    }
+                    tokens.push_back(makeToken(SyntaxTokenType::NUMBER, val));
+                } else {
+                    int64_t val = 0;
+                    try {
+                        val = std::stoll(numStr);
+                    } catch (...) {
+                        val = 0;
+                    }
+                    tokens.push_back(makeToken(SyntaxTokenType::NUMBER, val));
+                }
                 continue;
             }
 
@@ -149,22 +190,38 @@ public:
                     continue;
                 }
                 std::string str;
-                while (peek() != '"' && !isAtEnd()) {
+                while (!isAtEnd()) {
+                    if (peek() == '"') {
+                        if (peek(1) == '"') {
+                            str += '"';
+                            advance(); // consume first quote
+                            advance(); // consume second quote
+                            continue;
+                        } else {
+                            advance(); // consume closing quote
+                            break;
+                        }
+                    }
                     if (peek() == '\n') line++;
                     str += advance();
                 }
-                if (!isAtEnd()) advance();
                 tokens.push_back(makeToken(SyntaxTokenType::STRING, str));
                 continue;
             }
 
             if (std::isalpha(c) || c == '_') {
-                while (std::isalnum(peek()) || peek() == '_' || peek() == '$' || peek() == '#') advance();
+                while (std::isalnum(peek()) || peek() == '_' || peek() == '$' || peek() == '#' || peek() == '%' || peek() == '&' || peek() == '!') advance();
                 std::string text = source.substr(start, current - start);
                 std::string upperText = text;
                 std::transform(upperText.begin(), upperText.end(), upperText.begin(), ::toupper);
 
-                if (upperText == "PRINT") tokens.push_back(makeToken(SyntaxTokenType::PRINT));
+                if (upperText == "TRUE") tokens.push_back(makeToken(SyntaxTokenType::KW_TRUE, true));
+                else if (upperText == "FALSE") tokens.push_back(makeToken(SyntaxTokenType::KW_FALSE, false));
+                else if (upperText == "AS") tokens.push_back(makeToken(SyntaxTokenType::KW_AS));
+                else if (upperText == "TYPE") tokens.push_back(makeToken(SyntaxTokenType::KW_TYPE));
+                else if (upperText == "EACH") tokens.push_back(makeToken(SyntaxTokenType::KW_EACH));
+                else if (upperText == "IN") tokens.push_back(makeToken(SyntaxTokenType::KW_IN));
+                else if (upperText == "PRINT") tokens.push_back(makeToken(SyntaxTokenType::PRINT));
                 else if (upperText == "PRINT#") tokens.push_back(makeToken(SyntaxTokenType::PRINT_FILE));
                 else if (upperText == "WRITE") tokens.push_back(makeToken(SyntaxTokenType::WRITE));
                 else if (upperText == "WRITE#") tokens.push_back(makeToken(SyntaxTokenType::WRITE_FILE));
@@ -221,6 +278,11 @@ public:
                 else if (upperText == "FUNCTION") tokens.push_back(makeToken(SyntaxTokenType::FUNCTION));
                 else if (upperText == "CALL") tokens.push_back(makeToken(SyntaxTokenType::CALL));
                 else if (upperText == "DICT_SET") tokens.push_back(makeToken(SyntaxTokenType::DICT_SET));
+                else if (upperText == "SELECT") tokens.push_back(makeToken(SyntaxTokenType::SELECT));
+                else if (upperText == "CASE") tokens.push_back(makeToken(SyntaxTokenType::CASE));
+                else if (upperText == "CONST") tokens.push_back(makeToken(SyntaxTokenType::KW_CONST));
+                else if (upperText == "REDIM") tokens.push_back(makeToken(SyntaxTokenType::REDIM));
+                else if (upperText == "PRESERVE") tokens.push_back(makeToken(SyntaxTokenType::PRESERVE));
                 else if (upperText == "MOD") tokens.push_back(makeToken(SyntaxTokenType::MOD));
                 else if (upperText == "AND") tokens.push_back(makeToken(SyntaxTokenType::AND));
                 else if (upperText == "OR") tokens.push_back(makeToken(SyntaxTokenType::OR));

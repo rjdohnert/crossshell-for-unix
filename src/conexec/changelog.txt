@@ -1,0 +1,22 @@
+================================================================================
+conexec - Change Log
+================================================================================
+
+--------------------------------------------------------------------------------
+2026-12-11
+--------------------------------------------------------------------------------
+
+3.1.0 - SECURITY HARDENING AND FILESYSTEM SAFETY
+----------------------------------------------
+* Each sandbox workspace now uses a private DACL for its AppContainer SID,
+  launching user, and SYSTEM, with a low-integrity label for sandbox writes.
+  ACL and label setup errors abort execution.
+* Staging and output discovery now skip symbolic links, junctions, and other
+  reparse points instead of following them.
+* Output commits validate path components, hold destination directories open,
+  and use no-follow handles with temporary-file atomic replacement.
+* Commit failures are reported, return a nonzero status, and preserve staged
+  output for recovery.
+* Added Windows tests for ACL isolation and failures, integrity labels, staged
+  writes, reparse-point handling, commit containment, hard links, and copy
+  failures.

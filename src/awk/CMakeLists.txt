@@ -28,6 +28,11 @@ set(AWK_HEADERS
 
 add_executable(awk ${AWK_SOURCES} ${AWK_HEADERS})
 target_include_directories(awk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(awk PRIVATE /W4 /WX)
+else()
+    target_compile_options(awk PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
 
 if(WIN32)
     target_link_libraries(awk PRIVATE wbemuuid ole32 oleaut32 advapi32)

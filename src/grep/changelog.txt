@@ -1,5 +1,40 @@
 grep changes
 
+2026-12-05
+- Added working -P PCRE mode backed by native PCRE2 when available and a tested
+  bounded compatibility subset otherwise, including named back-references,
+  Perl escapes, quoting, inline case, and look-around assertions.
+- Switched regex, fixed-string, case, word-boundary, and POSIX character-class
+  processing to Unicode-aware UTF-8 semantics with supplementary scalar
+  support. Added Windows-locale equivalence and collating-symbol handling.
+- Added -R/--dereference-recursive traversal for directory symlinks and
+  junctions with canonical-path cycle detection while retaining non-following
+  -r behavior.
+- Replaced NUL-only classification with whole-input UTF-8, C0-control, and NUL
+  binary detection and added focused Unicode, PCRE, binary, and link-cycle
+  regressions.
+
+2026-12-05
+- Detect binary input across the complete byte stream and make text,
+  binary-report, and without-match policies consistent.
+- Track physical LF/CRLF byte offsets exactly, including files without a final
+  newline.
+- Propagate recursive traversal and stream read failures as exit status 2.
+- Validate directory, device, binary, count, and context option arguments;
+  explicitly reject unsupported -P and -U modes instead of advertising a
+  no-op.
+- Added --include, --exclude, --exclude-dir, regular-file filtering, and
+  symlink-safe recursive traversal.
+- Added correct disjoint context-group separators and NUL-only file-list
+  termination semantics.
+- Improved POSIX BRE/ERE translation, including escaped BRE operators,
+  back-references, intervals, and standard POSIX character classes.
+- Expanded the Windows regression suite to 67 cases covering recursion,
+  binary data, exact offsets, contexts, JSON, Registry/WMI, colors, invalid
+  arguments, and no-final-newline input.
+- Enabled strict warnings-as-errors builds and documented explicit regex
+  locale and PCRE compatibility boundaries.
+
 2026-11-14
 - Reorganized grep into separate utility, JSON, option parsing, evaluation,
   search, stream processing, and application modules.

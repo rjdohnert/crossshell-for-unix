@@ -34,19 +34,22 @@
 #include "value.hpp"
 #include <cctype>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 std::string Value::to_string() const {
     if (type == NIL) return "";
     if (type == BOOL) return std::get<bool>(data) ? "true" : "false";
     if (type == NUMBER) {
-        double d = std::get<double>(data);
-        if (d == static_cast<long long>(d)) return std::to_string(static_cast<long long>(d));
+        long double d = std::get<long double>(data);
+        if (d >= static_cast<long double>(std::numeric_limits<long long>::min()) &&
+            d <= static_cast<long double>(std::numeric_limits<long long>::max()) &&
+            d == static_cast<long long>(d)) return std::to_string(static_cast<long long>(d));
         std::ostringstream ss;
-        ss << std::setprecision(10) << d;
+        ss << std::setprecision(20) << d;
         return ss.str();
     }
-    if (type == STRING) return std::get<std::string>(data);
+    if (type == STRING || type == BIGINT) return std::get<std::string>(data);
     if (type == ARRAY) {
         std::string out = "[";
         const auto& arr = std::get<Array>(data);
@@ -67,11 +70,11 @@ std::string Value::to_string() const {
     return "";
 }
 
-double Value::to_number() const {
-    if (type == NUMBER) return std::get<double>(data);
-    if (type == BOOL) return std::get<bool>(data) ? 1.0 : 0.0;
-    if (type == STRING) {
-        try { return std::stod(std::get<std::string>(data)); } catch (...) { return 0.0; }
+long double Value::to_number() const {
+    if (type == NUMBER) return std::get<long double>(data);
+    if (type == BOOL) return std::get<bool>(data) ? 1.0L : 0.0L;
+    if (type == STRING || type == BIGINT) {
+        try { return std::stold(std::get<std::string>(data)); } catch (...) { return 0.0L; }
     }
     return 0.0;
 }
@@ -79,8 +82,8 @@ double Value::to_number() const {
 bool Value::to_bool() const {
     if (type == NIL) return false;
     if (type == BOOL) return std::get<bool>(data);
-    if (type == NUMBER) return std::get<double>(data) != 0.0;
-    if (type == STRING) return !std::get<std::string>(data).empty() && std::get<std::string>(data) != "0";
+    if (type == NUMBER) return std::get<long double>(data) != 0.0L;
+    if (type == STRING || type == BIGINT) return !std::get<std::string>(data).empty() && std::get<std::string>(data) != "0";
     if (type == ARRAY) return !std::get<Array>(data).empty();
     if (type == OBJECT) return !std::get<Object>(data).empty();
     return true;
@@ -143,7 +146,7 @@ Value MiniJsonParser::parse_number() {
         pos++;
     }
     try {
-        return Value(std::stod(src.substr(start, pos - start)));
+        return Value(std::stold(src.substr(start, pos - start)));
     } catch (...) {
         return Value(0.0);
     }

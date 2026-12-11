@@ -216,9 +216,6 @@ void print_build_help() {
         -v, --verbose
             Print full compilation and link command lines.
 
-        -f, --file=SPEC
-            Specify custom build specification file.
-
         -h, --help
             Display this reference manual.
 

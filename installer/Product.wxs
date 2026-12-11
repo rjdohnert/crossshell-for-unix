@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package
+    Name="CrossShell for UNIX"
+    Manufacturer="PC/OpenSystems, LLC"
+    Version="16.0.0"
+    UpgradeCode="{3bc751e7-1b06-48d8-84a0-b132aee701cb}"
+    Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of CrossShell for UNIX is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Feature Id="Complete" Title="CrossShell for UNIX" Level="1">
+      <ComponentGroupRef Id="CrossShellExecutables" />
+      <ComponentRef Id="CrossShellPath" />
+    </Feature>
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.InstallerDirectory)\License.rtf" />
+    <ui:WixUI Id="WixUI_Minimal" />
+  </Package>
+  <Fragment>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="CrossShellUNIX">
+        <Directory Id="INSTALLBINFOLDER" Name="bin" />
+      </Directory>
+    </StandardDirectory>
+    <DirectoryRef Id="INSTALLBINFOLDER">
+      <Component Id="CrossShellPath" Guid="{B524D954-762D-43E3-8AD6-BB7E60D60E78}">
+        <Environment
+          Id="CrossShellBinPath"
+          Name="PATH"
+          Value="[INSTALLBINFOLDER]"
+          Part="last"
+          Action="set"
+          System="yes" />
+        <RegistryValue
+          Root="HKLM"
+          Key="Software\PCOpenSystems\CrossShell for UNIX"
+          Name="InstallPath"
+          Type="string"
+          Value="[INSTALLBINFOLDER]"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

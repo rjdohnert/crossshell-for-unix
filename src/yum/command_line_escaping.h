@@ -3,6 +3,6 @@
 
 #include "yum_context.h"
 
-void AppendEscapedArgument(wchar_t* buffer, size_t bufferSize, const wchar_t* arg);
+bool AppendEscapedArgument(wchar_t* buffer, size_t bufferSize, const wchar_t* arg);
 
 #endif

@@ -1,11 +1,13 @@
 #include "cng_crypto.hpp"
 #include "cpio_compiler.hpp"
+#include "atomic_package_writer.hpp"
 #include "header_serializer.hpp"
 #include "help_formatter.hpp"
 #include "rpm_format.hpp"
 #include "rpmbuild_app.hpp"
 #include "spec_parser.hpp"
 #include "stage_runner.hpp"
+#include <limits>
 
 static bool wildcardMatch(const char* pat, const char* str) {
     while (*pat) {
@@ -46,12 +48,29 @@ static std::string normalizeMatchPath(const std::string& p) {
     return s;
 }
 
+static bool matchesFileSpec(const FileSpec& fileSpec, const std::string& relPath, bool isDirectory) {
+    std::string pattern = normalizeMatchPath(fileSpec.path);
+    if (fileSpec.directory) {
+        if (!isDirectory) return false;
+        if (wildcardMatch(pattern.c_str(), relPath.c_str())) return true;
+        return pattern.find('/') == std::string::npos &&
+               wildcardMatch(pattern.c_str(), fs::path(relPath).filename().string().c_str());
+    }
+    if (isDirectory) return false;
+    if (wildcardMatch(pattern.c_str(), relPath.c_str())) return true;
+    if (pattern.find('/') == std::string::npos &&
+        wildcardMatch(pattern.c_str(), fs::path(relPath).filename().string().c_str())) return true;
+    return relPath.rfind(pattern + "/", 0) == 0;
+}
+
 static bool writeSourceRpm(const std::string& srcOut, const SpecParser& spec, const std::string& specFilePath) {
-    std::ofstream srcRpm(srcOut, std::ios::binary);
-    if (!srcRpm.is_open()) {
-        std::cerr << "error: Cannot open output source package for writing: " << srcOut << "\n";
+    AtomicPackageWriter package;
+    std::string error;
+    if (!package.open(fs::path(srcOut), error)) {
+        std::cerr << "error: " << error << "\n";
         return false;
     }
+    std::ostream& srcRpm = package.output();
 
     RpmLeadRaw srcLead{};
     srcLead.magic = swap32(RPM_MAGIC_LEAD);
@@ -64,6 +83,10 @@ static bool writeSourceRpm(const std::string& srcOut, const SpecParser& spec, co
     srcLead.osnum = swap16(1);
     srcLead.signature_type = swap16(5);
     srcRpm.write(reinterpret_cast<char*>(&srcLead), sizeof(srcLead));
+    if (!srcRpm) {
+        std::cerr << "error: Failed writing source package lead.\n";
+        return false;
+    }
 
     HeaderSerializer srcMainHdr;
     srcMainHdr.addString(RPMTAG_NAME, spec.name);
@@ -78,7 +101,11 @@ static bool writeSourceRpm(const std::string& srcOut, const SpecParser& spec, co
     srcMainHdr.addInt32(RPMTAG_BUILDTIME, (uint32_t)time(nullptr));
 
     std::vector<char> serSrcMain = srcMainHdr.serialize();
-    std::string srcSha256 = CngCrypto::calculateMemorySha256(serSrcMain.data(), serSrcMain.size());
+    std::string srcSha256;
+    if (!CngCrypto::calculateMemorySha256(serSrcMain.data(), serSrcMain.size(), srcSha256, error)) {
+        std::cerr << "error: Cannot calculate source header SHA-256: " << error << "\n";
+        return false;
+    }
 
     HeaderSerializer srcSigHdr;
     srcSigHdr.addString(RPMTAG_SHA256HEADER, srcSha256);
@@ -86,15 +113,31 @@ static bool writeSourceRpm(const std::string& srcOut, const SpecParser& spec, co
     std::vector<char> serSrcSig = srcSigHdr.serialize();
 
     srcRpm.write(serSrcSig.data(), serSrcSig.size());
+    if (!srcRpm) {
+        std::cerr << "error: Failed writing source package signature header.\n";
+        return false;
+    }
     std::streampos srcPos = srcRpm.tellp();
-    if (srcPos % 8 != 0) {
-        size_t pad = 8 - (srcPos % 8);
+    if (srcPos == std::streampos(-1)) {
+        std::cerr << "error: Failed locating source package header boundary.\n";
+        return false;
+    }
+    std::streamoff srcPosition = static_cast<std::streamoff>(srcPos);
+    if (srcPosition % 8 != 0) {
+        size_t pad = static_cast<size_t>(8 - (srcPosition % 8));
         for (size_t i = 0; i < pad; ++i) srcRpm.put('\0');
     }
     srcRpm.write(serSrcMain.data(), serSrcMain.size());
+    if (!srcRpm) {
+        std::cerr << "error: Failed writing source package main header.\n";
+        return false;
+    }
 
     fs::path sPath(specFilePath);
-    CpioCompiler::appendFile(srcRpm, "./" + sPath.filename().generic_string(), sPath, 0100644);
+    if (!CpioCompiler::appendFile(srcRpm, "./" + sPath.filename().generic_string(), sPath, 0100644, error)) {
+        std::cerr << "error: " << error << "\n";
+        return false;
+    }
 
     fs::path specDir = fs::absolute(sPath).parent_path();
     std::vector<std::string> allSources = spec.sources;
@@ -111,13 +154,28 @@ static bool writeSourceRpm(const std::string& srcOut, const SpecParser& spec, co
         else if (fs::exists(fs::current_path() / fname, ec)) candidate = fs::current_path() / fname;
 
         if (!candidate.empty()) {
-            CpioCompiler::appendFile(srcRpm, "./" + fname, candidate, 0100644);
+            if (!CpioCompiler::appendFile(srcRpm, "./" + fname, candidate, 0100644, error)) {
+                std::cerr << "error: " << error << "\n";
+                return false;
+            }
         }
     }
 
-    CpioCompiler::appendTrailer(srcRpm);
-    srcRpm.close();
-    std::cout << "Wrote: " << fs::absolute(srcOut).string() << " (" << fs::file_size(srcOut) << " bytes)\n";
+    if (!CpioCompiler::appendTrailer(srcRpm, error)) {
+        std::cerr << "error: " << error << "\n";
+        return false;
+    }
+    if (!package.publish(error)) {
+        std::cerr << "error: " << error << "\n";
+        return false;
+    }
+    std::error_code sizeError;
+    auto outputSize = fs::file_size(srcOut, sizeError);
+    if (sizeError) {
+        std::cerr << "error: Cannot inspect completed source package: " << sizeError.message() << "\n";
+        return false;
+    }
+    std::cout << "Wrote: " << fs::absolute(srcOut).string() << " (" << outputSize << " bytes)\n";
     return true;
 }
 
@@ -227,7 +285,8 @@ int runRpmbuild(int argc, char* argv[]) {
     }
 
     // 4. File Discovery & SHA-256 Digest Matrix Generation
-    std::cout << "Processing %files section and calculating cryptographic SHA-256 digests...\n";
+    if (modeCheckFiles) std::cout << "Checking %files entries in BUILDROOT...\n";
+    else std::cout << "Processing %files section and calculating cryptographic SHA-256 digests...\n";
     std::vector<std::string> dirNames = {"/"};
     std::vector<std::string> baseNames;
     std::vector<uint32_t> dirIndexes;
@@ -249,79 +308,124 @@ int runRpmbuild(int argc, char* argv[]) {
 
     fs::path bRoot(spec.buildRoot);
     std::error_code ec;
-    if (!fs::exists(bRoot, ec)) {
-        std::cerr << "error: BUILDROOT directory does not exist: " << spec.buildRoot << "\n";
+    fs::file_status rootStatus = fs::status(bRoot, ec);
+    if (ec || !fs::exists(rootStatus) || !fs::is_directory(rootStatus)) {
+        std::cerr << "error: BUILDROOT is not an accessible directory: " << spec.buildRoot;
+        if (ec) std::cerr << " (" << ec.message() << ")";
+        std::cerr << "\n";
         return 1;
     }
 
-    for (const auto& entry : fs::recursive_directory_iterator(bRoot, ec)) {
-        if (entry.is_regular_file(ec)) {
-            fs::path rel = fs::relative(entry.path(), bRoot, ec);
-            std::string relStr = normalizeMatchPath(rel.generic_string());
-            std::string dir = rel.parent_path().generic_string();
-            if (!dir.empty()) dir = "/" + normalizeMatchPath(dir) + "/";
-            else dir = "/";
+    if (spec.files.empty()) {
+        std::cerr << "error: %files section contains no file entries.\n";
+        return 1;
+    }
 
-            auto it = std::find(dirNames.begin(), dirNames.end(), dir);
-            uint32_t dIdx = 0;
-            if (it == dirNames.end()) {
-                dIdx = (uint32_t)dirNames.size();
-                dirNames.push_back(dir);
-            } else {
-                dIdx = (uint32_t)(it - dirNames.begin());
+    fs::recursive_directory_iterator entry(bRoot, fs::directory_options::none, ec);
+    fs::recursive_directory_iterator end;
+    if (ec) {
+        std::cerr << "error: Cannot enumerate BUILDROOT: " << ec.message() << "\n";
+        return 1;
+    }
+    while (entry != end) {
+        const fs::directory_entry current = *entry;
+        fs::file_status entryStatus = current.status(ec);
+        if (ec) {
+            std::cerr << "error: Cannot inspect BUILDROOT entry " << current.path().string()
+                      << ": " << ec.message() << "\n";
+            return 1;
+        }
+        bool isRegularFile = fs::is_regular_file(entryStatus);
+        bool isDirectory = fs::is_directory(entryStatus);
+        fs::path rel = current.path().lexically_relative(bRoot);
+        if (rel.empty()) {
+            std::cerr << "error: Cannot determine path relative to BUILDROOT for "
+                      << current.path().string() << "\n";
+            return 1;
+        }
+        std::string relStr = normalizeMatchPath(rel.generic_string());
+        std::string fname = rel.filename().generic_string();
+        bool matchedFile = false;
+        bool fileModeSpecified = false;
+        uint32_t mode = 0100644;
+        uint32_t flags = 0;
+
+        for (size_t fi = 0; fi < spec.files.size(); ++fi) {
+            if (matchesFileSpec(spec.files[fi], relStr, isDirectory)) {
+                specFileMatched[fi] = true;
+                if (isRegularFile && !matchedFile) {
+                    mode = spec.files[fi].mode;
+                    flags = spec.files[fi].flags;
+                    fileModeSpecified = spec.files[fi].modeSpecified;
+                    matchedFile = true;
+                }
             }
+        }
 
-            uint32_t sz = static_cast<uint32_t>(entry.file_size(ec));
-            std::string hash = CngCrypto::calculateFileSha256(entry.path());
+        if (isRegularFile && matchedFile) {
+            uintmax_t fileSize = current.file_size(ec);
+            if (ec) {
+                std::cerr << "error: Cannot determine file size for " << current.path().string()
+                          << ": " << ec.message() << "\n";
+                return 1;
+            }
+            if (fileSize > std::numeric_limits<uint32_t>::max()) {
+                std::cerr << "error: File exceeds the 32-bit CPIO/RPM size limit: "
+                          << current.path().string() << "\n";
+                return 1;
+            }
+            uint32_t sz = static_cast<uint32_t>(fileSize);
 
-            uint32_t mode = 0100644;
-            uint32_t flags = 0;
-
-            std::string fname = rel.filename().generic_string();
             std::string ext = rel.extension().string();
             for (char& c : ext) c = (char)tolower(static_cast<unsigned char>(c));
-            if (ext == ".exe" || ext == ".bat" || ext == ".cmd" || ext == ".ps1") {
+            if (!fileModeSpecified && mode == 0100644 &&
+                (ext == ".exe" || ext == ".bat" || ext == ".cmd" || ext == ".ps1")) {
                 mode = 0100755;
             }
 
-            for (size_t fi = 0; fi < spec.files.size(); ++fi) {
-                const auto& f = spec.files[fi];
-                std::string cleanF = normalizeMatchPath(f.path);
-                bool m = false;
-                if (wildcardMatch(cleanF.c_str(), relStr.c_str())) {
-                    m = true;
-                } else if (cleanF.find('/') == std::string::npos && wildcardMatch(cleanF.c_str(), fname.c_str())) {
-                    m = true;
-                } else if (relStr.rfind(cleanF + "/", 0) == 0) {
-                    m = true;
-                }
-
-                if (m) {
-                    mode = f.mode;
-                    flags = f.flags;
-                    specFileMatched[fi] = true;
-                    break;
+            std::string hash;
+            if (!modeCheckFiles) {
+                std::string hashError;
+                if (!CngCrypto::calculateFileSha256(current.path(), hash, hashError)) {
+                    std::cerr << "error: Cannot calculate SHA-256 for " << current.path().string()
+                              << ": " << hashError << "\n";
+                    return 1;
                 }
             }
+            if (!modeCheckFiles) {
+                std::string dir = rel.parent_path().generic_string();
+                if (!dir.empty()) dir = "/" + normalizeMatchPath(dir) + "/";
+                else dir = "/";
 
-            dirIndexes.push_back(dIdx);
-            baseNames.push_back(fname);
-            fileSizes.push_back(sz);
-            fileModes.push_back((uint16_t)mode);
-            fileFlags.push_back(flags);
-            fileDigests.push_back(hash);
+                auto it = std::find(dirNames.begin(), dirNames.end(), dir);
+                uint32_t dIdx = 0;
+                if (it == dirNames.end()) {
+                    dIdx = (uint32_t)dirNames.size();
+                    dirNames.push_back(dir);
+                } else {
+                    dIdx = (uint32_t)(it - dirNames.begin());
+                }
 
-            packageFiles.push_back({relStr, entry.path(), sz, mode, flags, hash});
-            if (optVerbose) {
-                std::cout << "  File: " << relStr << " [SHA256: " << hash.substr(0, 12) << "... Mode: 0" << std::oct << mode << std::dec << "]\n";
+                dirIndexes.push_back(dIdx);
+                baseNames.push_back(fname);
+                fileSizes.push_back(sz);
+                fileModes.push_back((uint16_t)mode);
+                fileFlags.push_back(flags);
+                fileDigests.push_back(hash);
+                packageFiles.push_back({relStr, current.path(), sz, mode, flags, hash});
+                if (optVerbose) {
+                    std::cout << "  File: " << relStr << " [SHA256: " << hash.substr(0, 12)
+                              << "... Mode: 0" << std::oct << mode << std::dec << "]\n";
+                }
             }
+        }
+        entry.increment(ec);
+        if (ec) {
+            std::cerr << "error: Failed while enumerating BUILDROOT: " << ec.message() << "\n";
+            return 1;
         }
     }
 
-    if (packageFiles.empty()) {
-        std::cerr << "error: No files staged in BUILDROOT to package.\n";
-        return 1;
-    }
     if (modeCheckFiles) {
         bool missingFiles = false;
         for (size_t fi = 0; fi < spec.files.size(); ++fi) {
@@ -331,8 +435,12 @@ int runRpmbuild(int argc, char* argv[]) {
             }
         }
         if (missingFiles) return 1;
-        std::cout << "Check %files passed cleanly. Total files: " << packageFiles.size() << "\n";
+        std::cout << "Check %files passed cleanly. Total entries: " << spec.files.size() << "\n";
         return 0;
+    }
+    if (packageFiles.empty()) {
+        std::cerr << "error: No files staged in BUILDROOT matching %files entries.\n";
+        return 1;
     }
 
     // 5. Serialize Immutable Main Header
@@ -342,7 +450,17 @@ int runRpmbuild(int argc, char* argv[]) {
     mainHdr.addString(RPMTAG_RELEASE, spec.release);
     
     uint32_t epVal = 0;
-    try { epVal = static_cast<uint32_t>(std::stoul(spec.epoch)); } catch (...) {}
+    try {
+        unsigned long parsedEpoch = std::stoul(spec.epoch);
+        if (parsedEpoch > std::numeric_limits<uint32_t>::max()) {
+            std::cerr << "error: Epoch exceeds the RPM 32-bit limit.\n";
+            return 1;
+        }
+        epVal = static_cast<uint32_t>(parsedEpoch);
+    } catch (...) {
+        std::cerr << "error: Invalid Epoch value: " << spec.epoch << "\n";
+        return 1;
+    }
     mainHdr.addInt32(RPMTAG_EPOCH, epVal);
 
     mainHdr.addString(RPMTAG_SUMMARY, spec.summary);
@@ -358,8 +476,13 @@ int runRpmbuild(int argc, char* argv[]) {
     mainHdr.addString(RPMTAG_PAYLOADCOMPRESSOR, "none");
     mainHdr.addInt32(RPMTAG_BUILDTIME, (uint32_t)time(nullptr));
 
-    uint32_t totalInstalledSize = 0;
-    for (uint32_t sz : fileSizes) totalInstalledSize += sz;
+    uint64_t totalSize = 0;
+    for (uint32_t sz : fileSizes) totalSize += sz;
+    if (totalSize > std::numeric_limits<uint32_t>::max()) {
+        std::cerr << "error: Total installed file size exceeds the RPM 32-bit limit.\n";
+        return 1;
+    }
+    uint32_t totalInstalledSize = static_cast<uint32_t>(totalSize);
     mainHdr.addInt32(RPMTAG_SIZE, totalInstalledSize);
 
     if (!spec.preScript.empty()) mainHdr.addString(RPMTAG_PREIN, spec.preScript);
@@ -405,16 +528,28 @@ int runRpmbuild(int argc, char* argv[]) {
 
     if (!spec.conflicts.empty()) {
         std::vector<std::string> confN;
+        std::vector<std::string> confV;
+        std::vector<uint32_t> confF;
         for (const auto& c : spec.conflicts) {
             confN.push_back(c.name);
+            confV.push_back(c.version);
+            confF.push_back(c.flags);
         }
         mainHdr.addStringArray(RPMTAG_CONFLICTNAME, confN);
+        mainHdr.addStringArray(RPMTAG_CONFLICTVERSION, confV);
+        mainHdr.addUint32Array(RPMTAG_CONFLICTFLAGS, confF);
     }
 
     std::vector<char> serializedMainHdr = mainHdr.serialize();
 
     // 6. Calculate Immutable Header SHA-256 Digest
-    std::string headerSha256 = CngCrypto::calculateMemorySha256(serializedMainHdr.data(), serializedMainHdr.size());
+    std::string headerSha256;
+    std::string cryptoError;
+    if (!CngCrypto::calculateMemorySha256(serializedMainHdr.data(), serializedMainHdr.size(),
+                                          headerSha256, cryptoError)) {
+        std::cerr << "error: Cannot calculate package header SHA-256: " << cryptoError << "\n";
+        return 1;
+    }
 
     // 7. Serialize Signature Header
     HeaderSerializer sigHdr;
@@ -429,11 +564,12 @@ int runRpmbuild(int argc, char* argv[]) {
     }
 
     // 9. Write Binary RPM File (Lead + Sig Header + 8-byte Align + Main Header + CPIO Payload)
-    std::ofstream rpm(finalOut, std::ios::binary);
-    if (!rpm.is_open()) {
-        std::cerr << "error: Cannot open output file for writing: " << finalOut << "\n";
+    AtomicPackageWriter package;
+    if (!package.open(fs::path(finalOut), cryptoError)) {
+        std::cerr << "error: " << cryptoError << "\n";
         return 1;
     }
+    std::ostream& rpm = package.output();
 
     RpmLeadRaw lead{};
     lead.magic = swap32(RPM_MAGIC_LEAD);
@@ -446,26 +582,62 @@ int runRpmbuild(int argc, char* argv[]) {
     lead.osnum = swap16(1);
     lead.signature_type = swap16(5);
     rpm.write(reinterpret_cast<char*>(&lead), sizeof(lead));
+    if (!rpm) {
+        std::cerr << "error: Failed writing package lead.\n";
+        return 1;
+    }
 
     rpm.write(serializedSigHdr.data(), serializedSigHdr.size());
+    if (!rpm) {
+        std::cerr << "error: Failed writing package signature header.\n";
+        return 1;
+    }
 
     std::streampos pos = rpm.tellp();
-    if (pos % 8 != 0) {
-        size_t pad = 8 - (pos % 8);
+    if (pos == std::streampos(-1)) {
+        std::cerr << "error: Failed locating package header boundary.\n";
+        return 1;
+    }
+    std::streamoff position = static_cast<std::streamoff>(pos);
+    if (position % 8 != 0) {
+        size_t pad = static_cast<size_t>(8 - (position % 8));
         for (size_t i = 0; i < pad; ++i) rpm.put('\0');
+    }
+    if (!rpm) {
+        std::cerr << "error: Failed aligning package headers.\n";
+        return 1;
     }
 
     rpm.write(serializedMainHdr.data(), serializedMainHdr.size());
+    if (!rpm) {
+        std::cerr << "error: Failed writing package main header.\n";
+        return 1;
+    }
 
     for (const auto& pf : packageFiles) {
         std::string cpioPath = pf.relPath;
         while (!cpioPath.empty() && (cpioPath[0] == '/' || cpioPath[0] == '\\')) cpioPath = cpioPath.substr(1);
-        CpioCompiler::appendFile(rpm, "./" + cpioPath, pf.fullDiskPath, pf.mode);
+        if (!CpioCompiler::appendFile(rpm, "./" + cpioPath, pf.fullDiskPath, pf.mode, cryptoError)) {
+            std::cerr << "error: " << cryptoError << "\n";
+            return 1;
+        }
     }
-    CpioCompiler::appendTrailer(rpm);
+    if (!CpioCompiler::appendTrailer(rpm, cryptoError)) {
+        std::cerr << "error: " << cryptoError << "\n";
+        return 1;
+    }
 
-    rpm.close();
-    std::cout << "Wrote: " << fs::absolute(finalOut).string() << " (" << fs::file_size(finalOut) << " bytes)\n";
+    if (!package.publish(cryptoError)) {
+        std::cerr << "error: " << cryptoError << "\n";
+        return 1;
+    }
+    std::error_code outputSizeError;
+    auto outputSize = fs::file_size(finalOut, outputSizeError);
+    if (outputSizeError) {
+        std::cerr << "error: Cannot inspect completed package: " << outputSizeError.message() << "\n";
+        return 1;
+    }
+    std::cout << "Wrote: " << fs::absolute(finalOut).string() << " (" << outputSize << " bytes)\n";
 
     // If -ba was specified, also generate source package (.src.rpm)
     if (modeAll) {

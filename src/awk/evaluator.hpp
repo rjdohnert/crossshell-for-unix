@@ -48,6 +48,8 @@ private:
 public:
     [[nodiscard]] Value eval_expression(const std::string& expr, RecordContext& ctx) const;
     [[nodiscard]] bool eval_condition(const std::string& cond, RecordContext& ctx) const;
+    [[nodiscard]] bool eval_pattern(const std::string& pattern, size_t rule_index,
+                                    RecordContext& ctx) const;
     [[nodiscard]] std::string interpolate(const std::string& fmt, const RecordContext& ctx) const;
     void execute_action(const std::string& action, RecordContext& ctx) const;
 };

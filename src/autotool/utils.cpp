@@ -44,7 +44,9 @@
 #include <windows.h>
 #endif
 #if !defined(_WIN32) && !defined(_WIN64)
+#include <cerrno>
 #include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -89,6 +91,59 @@ vector<string> split_words(const string& text) {
         tokens.push_back(unquote_m4(token));
     }
     return tokens;
+}
+
+bool split_command_args(const string& text, vector<string>& args) {
+    args.clear();
+    string current;
+    char quote = '\0';
+    bool token_started = false;
+
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (quote == '\'') {
+            if (ch == '\'') quote = '\0';
+            else current.push_back(ch);
+            continue;
+        }
+        if (quote == '"') {
+            if (ch == '"') {
+                quote = '\0';
+            } else if (ch == '\\' && i + 1 < text.size() &&
+                       (text[i + 1] == '"' || text[i + 1] == '\\' ||
+                        text[i + 1] == '$' || text[i + 1] == '`')) {
+                current.push_back(text[++i]);
+            } else {
+                current.push_back(ch);
+            }
+            continue;
+        }
+        if (std::isspace(static_cast<unsigned char>(ch))) {
+            if (token_started) {
+                args.push_back(current);
+                current.clear();
+                token_started = false;
+            }
+        } else if (ch == '\'' || ch == '"') {
+            quote = ch;
+            token_started = true;
+        } else if (ch == '\\' && i + 1 < text.size() &&
+                   (std::isspace(static_cast<unsigned char>(text[i + 1])) ||
+                    text[i + 1] == '\'' || text[i + 1] == '"' || text[i + 1] == '\\')) {
+            current.push_back(text[++i]);
+            token_started = true;
+        } else {
+            current.push_back(ch);
+            token_started = true;
+        }
+    }
+
+    if (quote != '\0') {
+        args.clear();
+        return false;
+    }
+    if (token_started) args.push_back(current);
+    return true;
 }
 
 vector<string> split_m4_args(const string& text) {
@@ -172,12 +227,33 @@ bool is_shell_safe(const string& value) {
 }
 
 #if defined(PLATFORM_WINDOWS)
+static string quote_windows_argument(const string& value) {
+    string quoted = "\"";
+    size_t backslashes = 0;
+    for (char ch : value) {
+        if (ch == '\\') {
+            ++backslashes;
+        } else if (ch == '"') {
+            quoted.append(backslashes * 2 + 1, '\\');
+            quoted.push_back('"');
+            backslashes = 0;
+        } else {
+            quoted.append(backslashes, '\\');
+            quoted.push_back(ch);
+            backslashes = 0;
+        }
+    }
+    quoted.append(backslashes * 2, '\\');
+    quoted.push_back('"');
+    return quoted;
+}
+
 int run_cmd_argv(const string& exe, const std::vector<string>& args, string& output) {
     output.clear();
+    if (exe.empty()) return -1;
 
-    // Build a single command line with every argument safely quoted.
-    string cmdline = shell_quote(exe);
-    for (const auto& a : args) cmdline += " " + shell_quote(a);
+    string cmdline = quote_windows_argument(exe);
+    for (const auto& a : args) cmdline += " " + quote_windows_argument(a);
 
     STARTUPINFOA si{};
     PROCESS_INFORMATION pi{};
@@ -189,7 +265,12 @@ int run_cmd_argv(const string& exe, const std::vector<string>& args, string& out
     HANDLE read_pipe = nullptr;
     HANDLE write_pipe = nullptr;
     if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) return -1;
-    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+    if (!SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0)) {
+        CloseHandle(read_pipe);
+        CloseHandle(write_pipe);
+        return -1;
+    }
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     si.hStdError = write_pipe;
     si.hStdOutput = write_pipe;
     si.dwFlags |= STARTF_USESTDHANDLES;
@@ -197,7 +278,8 @@ int run_cmd_argv(const string& exe, const std::vector<string>& args, string& out
     std::vector<char> cmdBuf(cmdline.begin(), cmdline.end());
     cmdBuf.push_back('\0');
 
-    if (!CreateProcessA(nullptr, cmdBuf.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessA(nullptr, cmdBuf.data(), nullptr, nullptr, TRUE, 0,
+                        nullptr, nullptr, &si, &pi)) {
         CloseHandle(read_pipe);
         CloseHandle(write_pipe);
         return -1;
@@ -206,26 +288,80 @@ int run_cmd_argv(const string& exe, const std::vector<string>& args, string& out
     CloseHandle(write_pipe);
     char buffer[4096];
     DWORD bytes_read = 0;
+    bool output_read_ok = true;
     for (;;) {
-        if (!ReadFile(read_pipe, buffer, sizeof(buffer), &bytes_read, nullptr) || bytes_read == 0) break;
+        if (!ReadFile(read_pipe, buffer, sizeof(buffer), &bytes_read, nullptr)) {
+            if (GetLastError() != ERROR_BROKEN_PIPE) output_read_ok = false;
+            break;
+        }
+        if (bytes_read == 0) break;
         output.append(buffer, bytes_read);
     }
 
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD wait_result = WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD exit_code = 0;
-    GetExitCodeProcess(pi.hProcess, &exit_code);
+    bool exit_code_read = GetExitCodeProcess(pi.hProcess, &exit_code) != FALSE;
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     CloseHandle(read_pipe);
-    return static_cast<int>(exit_code);
+    return output_read_ok && wait_result == WAIT_OBJECT_0 && exit_code_read
+        ? static_cast<int>(exit_code)
+        : -1;
 }
 #else
 int run_cmd_argv(const string& exe, const std::vector<string>& args, string& output) {
-    // On POSIX, build a safely-quoted command line (still uses a shell for the
-    // pipeline, but every argument is individually quoted).
-    string cmdline = shell_quote(exe);
-    for (const auto& a : args) cmdline += " " + shell_quote(a);
-    return run_cmd(cmdline, output);
+    output.clear();
+    if (exe.empty()) return -1;
+
+    int pipes[2];
+    if (pipe(pipes) != 0) return -1;
+
+    pid_t child = fork();
+    if (child < 0) {
+        close(pipes[0]);
+        close(pipes[1]);
+        return -1;
+    }
+    if (child == 0) {
+        close(pipes[0]);
+        if (dup2(pipes[1], STDOUT_FILENO) < 0 ||
+            dup2(pipes[1], STDERR_FILENO) < 0) {
+            _exit(126);
+        }
+        close(pipes[1]);
+        vector<char*> child_args;
+        child_args.reserve(args.size() + 2);
+        child_args.push_back(const_cast<char*>(exe.c_str()));
+        for (const auto& arg : args) {
+            child_args.push_back(const_cast<char*>(arg.c_str()));
+        }
+        child_args.push_back(nullptr);
+        execvp(exe.c_str(), child_args.data());
+        _exit(127);
+    }
+
+    close(pipes[1]);
+    char buffer[4096];
+    bool output_read_ok = true;
+    for (;;) {
+        ssize_t bytes_read = read(pipes[0], buffer, sizeof(buffer));
+        if (bytes_read > 0) {
+            output.append(buffer, static_cast<size_t>(bytes_read));
+        } else if (bytes_read < 0 && errno == EINTR) {
+            continue;
+        } else {
+            if (bytes_read < 0) output_read_ok = false;
+            break;
+        }
+    }
+    close(pipes[0]);
+
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (output_read_ok && WIFEXITED(status)) return WEXITSTATUS(status);
+    return -1;
 }
 #endif
 
@@ -312,62 +448,6 @@ bool initialize_msvc_environment(const string& vcvars_bat, string& error) {
     return true;
 }
 
-int run_cmd(const string& cmd, string& output) {
-    output.clear();
-    STARTUPINFOA si{};
-    PROCESS_INFORMATION pi{};
-    si.cb = sizeof(si);
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-
-    HANDLE read_pipe = nullptr;
-    HANDLE write_pipe = nullptr;
-    if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
-        return -1;
-    }
-    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
-    si.hStdError = write_pipe;
-    si.hStdOutput = write_pipe;
-    si.dwFlags |= STARTF_USESTDHANDLES;
-
-    string command = cmd;
-    if (!CreateProcessA(nullptr, const_cast<char*>(command.c_str()), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
-        CloseHandle(read_pipe);
-        CloseHandle(write_pipe);
-        return -1;
-    }
-
-    CloseHandle(write_pipe);
-    char buffer[4096];
-    DWORD bytes_read = 0;
-    for (;;) {
-        if (!ReadFile(read_pipe, buffer, sizeof(buffer), &bytes_read, nullptr) || bytes_read == 0) {
-            break;
-        }
-        output.append(buffer, bytes_read);
-    }
-
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD exit_code = 0;
-    GetExitCodeProcess(pi.hProcess, &exit_code);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    CloseHandle(read_pipe);
-    return static_cast<int>(exit_code);
-}
-#else
-int run_cmd(const string& cmd, string& output) {
-    output.clear();
-    char buffer[256];
-    FILE* pipe = popen((cmd + " 2>&1").c_str(), "r");
-    if (!pipe) return -1;
-    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-        output += buffer;
-    }
-    int status = pclose(pipe);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : status;
-}
 #endif
 
 string get_env_var(const char* name) {
@@ -403,14 +483,14 @@ string find_executable_on_path(const vector<string>& names) {
 
         string out;
 #if defined(PLATFORM_WINDOWS)
-        if (run_cmd("where " + name, out) == 0) {
+        if (run_cmd_argv("where.exe", {name}, out) == 0) {
             string trimmed = trim_path(out);
             if (!trimmed.empty()) {
                 return trimmed;
             }
         }
 #else
-        if (run_cmd("which " + name, out) == 0) {
+        if (run_cmd_argv("which", {name}, out) == 0) {
             string trimmed = trim_path(out);
             if (!trimmed.empty()) {
                 return trimmed;
@@ -447,9 +527,10 @@ string find_vcvars_bat_path() {
     for (const auto& candidate : candidates) {
         if (candidate.find("vswhere.exe") != string::npos) {
             if (!path_exists(candidate)) continue;
-            string command = "\"" + candidate + "\" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath";
             string output;
-            if (run_cmd(command, output) != 0) continue;
+            if (run_cmd_argv(candidate, {"-latest", "-products", "*", "-requires",
+                                         "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                                         "-property", "installationPath"}, output) != 0) continue;
             string install_path = trim(output);
             if (install_path.empty()) continue;
             vector<string> vcvars_candidates = {
@@ -585,9 +666,9 @@ CompilerType detect_compiler() {
         return CompilerType::GCC;
     }
 #else
-    if (run_cmd("xlc++ -qversion", out) == 0) return CompilerType::XLC;
-    if (run_cmd("g++ --version", out) == 0) return CompilerType::GCC;
-    if (run_cmd("clang++ --version", out) == 0) return CompilerType::CLANG;
+    if (run_cmd_argv("xlc++", {"-qversion"}, out) == 0) return CompilerType::XLC;
+    if (run_cmd_argv("g++", {"--version"}, out) == 0) return CompilerType::GCC;
+    if (run_cmd_argv("clang++", {"--version"}, out) == 0) return CompilerType::CLANG;
 #endif
     return CompilerType::UNKNOWN;
 }

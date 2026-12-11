@@ -36,9 +36,11 @@
 #include "utils.hpp"
 #include "help.hpp"
 #include <iostream>
-#include <sstream>
 #include <set>
 #include <filesystem>
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
 
 #if defined(_WIN32) || defined(_WIN64)
 #define WIN32_LEAN_AND_MEAN
@@ -147,7 +149,7 @@ vector<string> parse_pe_import_dlls(const string& exe_path) {
     return required_dlls;
 }
 
-void resolve_pe_dll_dependencies(const string& msys_root, const string& subsystem, const string& exe_path) {
+bool resolve_pe_dll_dependencies(const string& msys_root, const string& subsystem, const string& exe_path) {
     cout << "port: Dynamically inspecting PE imports for " << exe_path << "...\n";
     string bin_subdir = "mingw64";
     if (subsystem == "UCRT64") bin_subdir = "ucrt64";
@@ -171,58 +173,124 @@ void resolve_pe_dll_dependencies(const string& msys_root, const string& subsyste
         fs::path src_dll = fs::path(bin_dir) / dll;
         fs::path dst_dll = target_dir / dll;
         std::error_code ec;
-        if (fs::exists(src_dll, ec) && !fs::exists(dst_dll, ec)) {
+        bool sourceExists = fs::exists(src_dll, ec);
+        if (ec) {
+            cerr << "port: error: cannot inspect dependency '" << src_dll.string()
+                 << "': " << ec.message() << "\n";
+            return false;
+        }
+        bool destinationExists = fs::exists(dst_dll, ec);
+        if (ec) {
+            cerr << "port: error: cannot inspect destination '" << dst_dll.string()
+                 << "': " << ec.message() << "\n";
+            return false;
+        }
+        if (sourceExists && !destinationExists) {
             cout << "  Bundled Dependency: " << dll << " -> " << target_dir.string() << "\n";
             fs::copy_file(src_dll, dst_dll, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                cerr << "port: error: cannot bundle '" << dll << "': " << ec.message() << "\n";
+                return false;
+            }
         }
     }
+    return true;
 }
 
-void run_gnu_port(const vector<string>& args) {
+int run_gnu_port(const vector<string>& args) {
     string msys_root = find_msys2_root();
     if (msys_root.empty()) msys_root = "C:\\msys64";
     string subsystem = "MINGW64";
     string source_dir = ".";
     bool run_autoreconf = true;
     bool bundle_dlls = true;
+    bool sourceDirSpecified = false;
 
     for (size_t i = 0; i < args.size(); ++i) {
-        string arg = args[i];
-        if (arg == "-h" || arg == "--help") { print_port_help(); return; }
+        const string& arg = args[i];
+        if (arg == "-h" || arg == "--help") { print_port_help(); return EXIT_SUCCESS; }
         else if (arg == "--no-autoreconf") run_autoreconf = false;
         else if (arg == "--no-dll-bundle") bundle_dlls = false;
-        else if (arg.rfind("--msys2=", 0) == 0) msys_root = arg.substr(8);
-        else if (arg.rfind("--subsystem=", 0) == 0) subsystem = arg.substr(12);
-        else if (arg[0] != '-') source_dir = arg;
+        else if (arg.rfind("--msys2=", 0) == 0) {
+            msys_root = arg.substr(8);
+            if (msys_root.empty()) {
+                cerr << "port: error: --msys2 requires a non-empty path\n";
+                return EXIT_FAILURE;
+            }
+        } else if (arg.rfind("--subsystem=", 0) == 0) {
+            subsystem = arg.substr(12);
+            std::transform(subsystem.begin(), subsystem.end(), subsystem.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+            if (subsystem != "MINGW64" && subsystem != "UCRT64" && subsystem != "CLANG64") {
+                cerr << "port: error: unsupported subsystem '" << subsystem
+                     << "' (expected MINGW64, UCRT64, or CLANG64)\n";
+                return EXIT_FAILURE;
+            }
+        } else if (!arg.empty() && arg[0] == '-') {
+            cerr << "port: error: unrecognized option '" << arg << "'\n";
+            return EXIT_FAILURE;
+        } else if (!sourceDirSpecified) {
+            source_dir = arg;
+            sourceDirSpecified = true;
+        } else {
+            cerr << "port: error: only one project directory may be specified\n";
+            return EXIT_FAILURE;
+        }
+    }
+
+    std::error_code ec;
+    if (!fs::is_directory(source_dir, ec) || ec) {
+        cerr << "port: error: project directory is unavailable: " << source_dir;
+        if (ec) cerr << ": " << ec.message();
+        cerr << "\n";
+        return EXIT_FAILURE;
     }
 
     string bash_exe = (fs::path(msys_root) / "usr" / "bin" / "bash.exe").string();
-    if (!fs::exists(bash_exe)) {
+    if (!fs::exists(bash_exe, ec) || ec) {
         cerr << "port: error: MSYS2 bash not found at " << bash_exe << "\n";
-        return;
+        return EXIT_FAILURE;
     }
 
     string posix_src = win_to_posix_path(source_dir);
     cout << "port: Automated build pipeline starting for " << posix_src << " (" << subsystem << ")...\n";
 
-    std::stringstream pipeline;
     string bash_command = "export MSYSTEM=" + subsystem + " && source /etc/profile && cd " + shell_quote(posix_src) + " && " +
                           (run_autoreconf ? "(test -f configure || autoreconf -fiv) && " : "") +
                           "./configure && make -j4";
-    pipeline << shell_quote(bash_exe) << " --login -c " << shell_quote(bash_command);
 
     string out;
-    if (run_cmd(pipeline.str(), out) == 0) {
+    if (run_cmd_argv(bash_exe, {"--login", "-c", bash_command}, out) == 0) {
         cout << "port: Build succeeded.\n";
         if (bundle_dlls) {
-            for (const auto& entry : fs::recursive_directory_iterator(source_dir)) {
-                if (entry.is_regular_file() && entry.path().extension() == ".exe") {
-                    resolve_pe_dll_dependencies(msys_root, subsystem, entry.path().string());
+            fs::recursive_directory_iterator entry(source_dir, ec);
+            if (ec) {
+                cerr << "port: error: cannot scan project output: " << ec.message() << "\n";
+                return EXIT_FAILURE;
+            }
+            const fs::recursive_directory_iterator end;
+            while (entry != end) {
+                bool regularFile = entry->is_regular_file(ec);
+                if (ec) {
+                    cerr << "port: error: cannot inspect '" << entry->path().string()
+                         << "': " << ec.message() << "\n";
+                    return EXIT_FAILURE;
+                }
+                if (regularFile && entry->path().extension() == ".exe") {
+                    if (!resolve_pe_dll_dependencies(msys_root, subsystem, entry->path().string()))
+                        return EXIT_FAILURE;
+                }
+                entry.increment(ec);
+                if (ec) {
+                    cerr << "port: error: project scan failed: " << ec.message() << "\n";
+                    return EXIT_FAILURE;
                 }
             }
         }
+        return EXIT_SUCCESS;
     } else {
         cerr << "port: Build failed:\n" << out << "\n";
+        return EXIT_FAILURE;
     }
 }
 

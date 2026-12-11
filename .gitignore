@@ -1,5 +1,5 @@
 .vscode/
 .wix/
-installer/
 
 *.old.exe
+*.html

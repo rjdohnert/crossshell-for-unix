@@ -10,6 +10,6 @@ struct XorrisoConfig {
     std::wstring sourceDir;
     std::wstring extractDir;
     std::string volumeID = "WIN_XORRISO_DISK";
+    int isoLevel = 2;
     bool verbose = false;
-    bool directIO = true;
 };

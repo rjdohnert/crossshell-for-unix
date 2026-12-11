@@ -49,7 +49,7 @@ bool ConnectWmiServices(const WmiTargetConfig& target, const std::wstring& defau
         return false;
     }
 
-    SEC_WINNT_AUTH_IDENTITY_W authIdent = { 0 };
+    SEC_WINNT_AUTH_IDENTITY_W authIdent = {};
     SEC_WINNT_AUTH_IDENTITY_W* pAuthIdent = NULL;
 
     if (!target.user.empty()) {

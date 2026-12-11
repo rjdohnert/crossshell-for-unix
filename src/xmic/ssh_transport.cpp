@@ -315,6 +315,7 @@ bool RunSshCommandCaptureWithOptionalPassphrase(const WmiTargetConfig& target, c
     }
 
     std::vector<char> passphraseBytes(static_cast<size_t>(passphraseByteCount));
+    ScopedSensitiveBuffer passphraseScrubber(passphraseBytes);
     if (WideCharToMultiByte(
         CP_UTF8,
         WC_ERR_INVALID_CHARS,
@@ -669,10 +670,17 @@ bool ExecuteScriptFile(const std::wstring& scriptPath, const std::wstring& execu
     return false;
 }
 std::wstring BuildSshBaseCommand(const WmiTargetConfig& target) {
+    if (target.node.empty() || target.node == L"." ||
+        target.node.find_first_of(L"\r\n") != std::wstring::npos ||
+        target.node.front() == L'-') {
+        return L"";
+    }
     std::wstring sshPath;
     if (!ResolveSystemExecutablePath(L"OpenSSH\\ssh.exe", sshPath) &&
         !ResolveExecutableOnPath(L"ssh.exe", sshPath)) return L"";
     std::wstring sshCommand = QuoteCommandLineArgument(sshPath);
+    sshCommand += L" -o " + QuoteShellArg(L"BatchMode=yes");
+    sshCommand += L" -o " + QuoteShellArg(L"ConnectTimeout=30");
 
     std::wstring controlPath = BuildSshControlPathTemplate();
     if (!controlPath.empty()) {
@@ -701,7 +709,7 @@ std::wstring BuildSshBaseCommand(const WmiTargetConfig& target) {
         sshCommand += L" -J " + QuoteShellArg(target.sshProxyJump);
     }
 
-    sshCommand += L" " + QuoteShellArg(BuildSshTarget(target));
+    sshCommand += L" -- " + QuoteShellArg(BuildSshTarget(target));
     return sshCommand;
 }
 bool RunSshPowerShellScriptCapture(const WmiTargetConfig& target, const std::wstring& script, std::wstring& output, int& exitCode) {

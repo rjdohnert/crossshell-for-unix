@@ -33,6 +33,7 @@ Microsoft Corporation
 =======
 
 - [Overview](#overview)
+- [Meet CrossShell](#meet-crossshell)
 - [Current Release](#current-release)
 - [Why This Exists](#why-this-exists)
 - [Project Highlights](#project-highlights)
@@ -59,6 +60,69 @@ Microsoft Corporation
 CrossShell for UNIX delivers modern, object-oriented reimplementations of core UNIX utilities engineered specifically for the Windows platform. Rather than relying on rigid emulation layers, POSIX translation shims, or virtualization overhead, CrossShell tools interface directly with deep Windows architecture—including the **Windows Registry**, **CIM (Common Information Model)**, and **WMI (Windows Management Instrumentation)** classes.
 
 This architecture brings the best of both worlds: the expressive ergonomics and brevity of traditional UNIX commands combined with the rich, structured system inspection capabilities of native Windows internals.
+
+## Meet CrossShell
+
+**CrossShell (`xsh`) is the command center for CrossShell for UNIX**—a single
+native Windows shell that speaks both CMD and POSIX-style command languages.
+
+Use familiar Windows batch syntax when you need deep CMD compatibility. Switch
+to POSIX mode when you want UNIX-style scripting, pipelines, functions,
+variables, arrays, aliases, job control, and command composition. You get one
+interactive workflow and direct access to the complete CrossShell utility suite,
+without a VM, container, emulation layer, or POSIX translation subsystem.
+
+```cmd
+:: One shell for native CMD workflows
+xsh --cmd /C "dir /S /B"
+xsh --cmd deploy.cmd production
+```
+
+```bash
+# The same executable for POSIX-style workflows
+xsh --posix
+xsh --posix /C "printf '%s\n' $HOME"
+xsh --posix tools.sh
+```
+
+### Why CrossShell shines
+
+- **Two dialects, one shell:** Run CMD commands and batch files or work in
+  POSIX/KSH/Bash-style mode without changing executables.
+- **Truly native on Windows:** CrossShell uses Win32 processes, pipes, console
+  APIs, jobs, registry access, ACLs, and filesystem semantics directly.
+- **Fast, focused, and portable:** No Linux VM, WSL instance, container,
+  translation layer, or runtime bootstrap is required.
+- **Serious scripting tools:** Variables, arrays, arithmetic, functions,
+  aliases, history, traps, redirection, here-documents, conditionals, loops,
+  `FOR` variants, and script continuation are available from the shell.
+- **Pipeline friendly:** Compose native executables and shell built-ins with
+  synchronous status propagation and `PIPESTATUS`.
+- **Windows-aware paths:** Use Windows paths in CMD mode and mapped logical
+  POSIX paths in POSIX mode, with persistent mounts such as `/c` and `/usr/bin`.
+- **Built for administration:** Reach the CrossShell ecosystem of 250+
+  Windows-focused command-line utilities from the same environment.
+- **Interactive by design:** Command history, tab completion, prompt
+  customization, editing keys, resizing, and Unicode-aware console handling
+  support daily terminal work.
+- **Clear compatibility model:** CrossShell does not pretend Windows is UNIX.
+  It preserves familiar command-line behavior while remaining faithful to
+  native Windows process, security, and filesystem models.
+
+### CrossShell highlights
+
+| Capability | What it means in practice |
+| :--- | :--- |
+| Dual shell modes | Keep existing batch automation and adopt POSIX-style workflows incrementally. |
+| Native process and job control | Launch, foreground, wait for, suspend, resume, and manage Windows process trees. |
+| Rich redirection | Use file, append, multi-descriptor, duplication, `/dev/*`, `NUL`, and pipeline redirection patterns. |
+| Script compatibility | Execute `.cmd`, `.bat`, `.sh`, `.bash`, and `.ksh` scripts with mode auto-detection. |
+| Extensible startup | Configure modes and mounts in `xsh.ini`, with `.xshrc`, `.profile`, and optional `.kshrc`. |
+| CrossShell integration | Invoke the full suite of native tools without switching environments. |
+| Engineered defensively | Hardened builds, command injection probes, reparse-point protections, static analysis, and stress coverage. |
+
+Start with `xsh --cmd`, `xsh --posix`, or read the full
+[CrossShell user guide](CrossShellXSH.md) and [shell command reference](CrossShellXSHCommand.md).
 
 ## Current Release
 
@@ -88,7 +152,9 @@ Windows environments frequently require powerful command-line tooling, yet many 
 
 ## Project Highlights
 
-- **Native KornShell (`ksh`):** A working, functional `ksh` reimplementation backed by sustained development history.
+- **Integrated CrossShell (`xsh`):** The native command center for CMD and
+  POSIX-mode scripting, interactive use, jobs, pipelines, history, completion,
+  and the complete CrossShell utility ecosystem.
 - **250 Utilities:** Extensive catalog of UNIX utilities including all of the BSD coreutils tailored for Windows.
 - **Deep Documentation:** Fully documented commands across the [docs/](docs/) library and [command-reference.md](command-reference.md).
 - **Windows-Focused Tooling:** Native administrative utilities custom-engineered specifically for the CrossShell for UNIX product suite.
@@ -279,10 +345,7 @@ CrossShell for UNIX has been in active development since 2023.
 
 The broader reimplementation effort was restarted in 2023 with the objective of creating a serious, native Windows toolbox that feels second nature to experienced UNIX users while fully respecting Windows architecture.
 
-The `ksh` (KornShell) component has an even longer heritage:
-- **2008:** Development began as an internal project for an enterprise client requiring a specialized `ksh` scripting engine for their backend services.
-- **2023:** Following the client's dissolution, the codebase was maintained and actively resumed as the flagship shell for the CrossShell for UNIX initiative.
-- **Present:** `ksh` stands as a core centerpiece of the platform, reflecting years of dedicated optimization for authentic behavior and daily usability.
+CrossShell consolidates the native Windows command and POSIX-mode shell work into the integrated `xsh` executable.
 
 This open source release consolidates years of accumulated engineering, experimentation, rewrites, and refinement developed within **PC/OpenSystems, LLC**.
 

@@ -17,5 +17,9 @@
 #include <cstring>
 #include <algorithm>
 #include <chrono>
+#include <set>
+#include <cstdio>
+#include <cctype>
+#include <limits>
 
 namespace fs = std::filesystem;

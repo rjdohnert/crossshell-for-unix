@@ -37,6 +37,23 @@
 #include <cstdlib>
 #include <limits>
 
+namespace {
+size_t Utf8Width(const std::string& str, size_t pos) {
+    const unsigned char c = static_cast<unsigned char>(str[pos]);
+    if (c < 0x80) return 1;
+    size_t width = 0;
+    if ((c & 0xE0) == 0xC0) width = 2;
+    else if ((c & 0xF0) == 0xE0) width = 3;
+    else if ((c & 0xF8) == 0xF0) width = 4;
+    else return 1;
+    if (pos + width > str.size()) return 1;
+    for (size_t i = 1; i < width; ++i) {
+        if ((static_cast<unsigned char>(str[pos + i]) & 0xC0) != 0x80) return 1;
+    }
+    return width;
+}
+}
+
 namespace AwkSafe {
     bool ParseInteger(const std::string& text, int& value) {
         if (text.empty()) return false;
@@ -58,6 +75,48 @@ namespace AwkSafe {
             return false;
         }
     }
+
+    bool CompileAwkRegex(const std::string& pattern, std::regex& re, std::regex::flag_type flags) {
+        std::string translated;
+        translated.reserve(pattern.size() * 2);
+        const auto class_replacement = [](const std::string& name) -> std::string {
+            if (name == "alnum") return "A-Za-z0-9";
+            if (name == "alpha") return "A-Za-z";
+            if (name == "blank") return " \\t";
+            if (name == "cntrl") return "\\x00-\\x1f\\x7f";
+            if (name == "digit") return "0-9";
+            if (name == "graph") return "\\x21-\\x7e";
+            if (name == "lower") return "a-z";
+            if (name == "print") return "\\x20-\\x7e";
+            if (name == "punct") return "!\"#$%&'()*+,\\-./:;<=>?@[\\\\\\]^_`{|}~";
+            if (name == "space") return " \\t\\r\\n\\v\\f";
+            if (name == "upper") return "A-Z";
+            if (name == "xdigit") return "A-Fa-f0-9";
+            return {};
+        };
+        for (size_t i = 0; i < pattern.size(); ++i) {
+            if (pattern[i] == '[' && i + 2 < pattern.size() && pattern[i + 1] == ':') {
+                const size_t close = pattern.find(":]", i + 2);
+                if (close != std::string::npos) {
+                    const std::string replacement =
+                        class_replacement(pattern.substr(i + 2, close - i - 2));
+                    if (!replacement.empty()) {
+                        translated += replacement;
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+            if (pattern[i] == '\\' && i + 1 < pattern.size() &&
+                (pattern[i + 1] == 'y' || pattern[i + 1] == '<' || pattern[i + 1] == '>')) {
+                translated += "\\b";
+                ++i;
+                continue;
+            }
+            translated.push_back(pattern[i]);
+        }
+        return CompileRegex(translated, re, flags);
+    }
 }
 
 std::string StringUtils::JsonEscape(const std::string& value) {
@@ -77,12 +136,7 @@ std::string StringUtils::JsonEscape(const std::string& value) {
 size_t StringUtils::Utf8Length(const std::string& str) {
     size_t count = 0;
     for (size_t i = 0; i < str.size();) {
-        unsigned char c = static_cast<unsigned char>(str[i]);
-        if (c < 0x80) i += 1;
-        else if ((c & 0xE0) == 0xC0) i += 2;
-        else if ((c & 0xF0) == 0xE0) i += 3;
-        else if ((c & 0xF8) == 0xF0) i += 4;
-        else i += 1;
+        i += Utf8Width(str, i);
         count++;
     }
     return count;
@@ -96,13 +150,7 @@ std::string StringUtils::Utf8Substr(const std::string& str, size_t start_1based,
     size_t chars_collected = 0;
 
     for (size_t i = 0; i < str.size();) {
-        size_t next_i = i;
-        unsigned char c = static_cast<unsigned char>(str[i]);
-        if (c < 0x80) next_i += 1;
-        else if ((c & 0xE0) == 0xC0) next_i += 2;
-        else if ((c & 0xF0) == 0xE0) next_i += 3;
-        else if ((c & 0xF8) == 0xF0) next_i += 4;
-        else next_i += 1;
+        const size_t next_i = i + Utf8Width(str, i);
 
         if (current_char == start_1based) {
             byte_start = i;

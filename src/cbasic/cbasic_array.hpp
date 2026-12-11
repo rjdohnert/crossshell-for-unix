@@ -41,3 +41,14 @@ bool makeImplicitArrayChecked(
     int optionBase,
     ArrayData& outArr,
     std::string& errorOut);
+
+// Re-dimension array with optional data preservation.
+bool redimArrayChecked(
+    ArrayData& arr,
+    const std::vector<int>& upperBounds,
+    int optionBase,
+    bool preserve,
+    std::string& errorOut);
+
+int getArrayLBound(const ArrayData& arr, int dim1Based, int optionBase);
+int getArrayUBound(const ArrayData& arr, int dim1Based, int optionBase);

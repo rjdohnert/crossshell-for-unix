@@ -171,6 +171,7 @@ std::vector<std::wstring> TokenizeShellInput(const std::wstring& input) {
     return tokens;
 }
 bool RunChildProcessAndWait(const std::wstring& executablePath, const std::vector<std::wstring>& args, std::wstring& errorOut, int& exitCode, bool suppressOutput) {
+    constexpr DWORD kChildTimeoutMs = 5 * 60 * 1000;
     std::wstring commandLine = QuoteCommandLineArgument(executablePath);
     for (const std::wstring& arg : args) {
         commandLine += L" " + QuoteCommandLineArgument(arg);
@@ -205,13 +206,28 @@ bool RunChildProcessAndWait(const std::wstring& executablePath, const std::vecto
         processPath = L"xmic.exe";
     }
 
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (job == NULL) {
+        errorOut = L"Failed to create the child-process job object.";
+        if (hNul != NULL) CloseHandle(hNul);
+        return false;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        errorOut = L"Failed to configure the child-process job object.";
+        CloseHandle(job);
+        if (hNul != NULL) CloseHandle(hNul);
+        return false;
+    }
+
     BOOL started = CreateProcessW(
         nullptr,
         commandBuffer.data(),
         nullptr,
         nullptr,
         TRUE,
-        0,
+        CREATE_SUSPENDED,
         nullptr,
         nullptr,
         &startupInfo,
@@ -224,15 +240,38 @@ bool RunChildProcessAndWait(const std::wstring& executablePath, const std::vecto
         if (hNul != NULL) {
             CloseHandle(hNul);
         }
+        CloseHandle(job);
         return false;
     }
 
-    WaitForSingleObject(processInfo.hProcess, INFINITE);
+    if (!AssignProcessToJobObject(job, processInfo.hProcess) || ResumeThread(processInfo.hThread) == static_cast<DWORD>(-1)) {
+        TerminateJobObject(job, ERROR_GEN_FAILURE);
+        WaitForSingleObject(processInfo.hProcess, 5000);
+        errorOut = L"Failed to isolate or resume the xmic child process.";
+        CloseHandle(processInfo.hThread);
+        CloseHandle(processInfo.hProcess);
+        CloseHandle(job);
+        if (hNul != NULL) CloseHandle(hNul);
+        return false;
+    }
+
+    const DWORD waitResult = WaitForSingleObject(processInfo.hProcess, kChildTimeoutMs);
+    if (waitResult != WAIT_OBJECT_0) {
+        TerminateJobObject(job, ERROR_TIMEOUT);
+        WaitForSingleObject(processInfo.hProcess, 5000);
+        CloseHandle(processInfo.hThread);
+        CloseHandle(processInfo.hProcess);
+        CloseHandle(job);
+        if (hNul != NULL) CloseHandle(hNul);
+        errorOut = L"xmic child process timed out after 5 minutes.";
+        return false;
+    }
 
     DWORD code = 0;
     GetExitCodeProcess(processInfo.hProcess, &code);
     CloseHandle(processInfo.hThread);
     CloseHandle(processInfo.hProcess);
+    CloseHandle(job);
     if (hNul != NULL) {
         CloseHandle(hNul);
     }

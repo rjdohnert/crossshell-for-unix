@@ -1,5 +1,23 @@
 #include "wslmgr_common.hpp"
 
+namespace {
+
+constexpr const wchar_t kVersion[] = L"wslmgr 4.5.0";
+
+void PrintUsage(std::wostream& stream) {
+    stream << L"Usage: wslmgr [--help | --version | --self-test-ui]\n"
+           << L"\n"
+           << L"Interactive Windows Subsystem for Linux manager.\n"
+           << L"\n"
+           << L"Options:\n"
+           << L"  -h, --help       Show this help and exit.\n"
+           << L"  -v, --version    Show version information and exit.\n"
+           << L"      --self-test-ui\n"
+           << L"                   Render all UI pages with synthetic data and validate navigation.\n";
+}
+
+}
+
 class App {
 private:
     enum class InputKey {
@@ -51,6 +69,52 @@ private:
     std::vector<OnlineDistro> cachedCatalog;
     std::vector<WslContainer> cachedContainers;
     std::vector<std::pair<SHORT, SHORT>> tabHitBoxes;
+
+    static const std::vector<std::string>& HelpLines() {
+        static const std::vector<std::string> lines = {
+            "1. Keyboard Navigation:",
+            "   - [UP/DOWN]    Select a distro or scroll this Help page.",
+            "   - [LEFT/RIGHT] Move between management tabs.",
+            "   - [ENTER/SPACE] Activate the selected action.",
+            "   - [MOUSE WHEEL] Scroll distro, process, or Help lists.",
+            "   - [1-7]        Jump immediately to any management tab.",
+            "   - [T]          Cycle color theme (Silver, Blue, Orange, Black).",
+            "   - [G]          Cycle glyph style (Ascii, Unicode, Nerd Font).",
+            "2. Explorer Examples:",
+            "   - Select Ubuntu with [Up/Down], then press [Enter] to open it.",
+            "   - Press [X] to stop, [S] to set default, [V] for WSL2, or [R] to refresh.",
+            "   - Press [E], then enter D:\\Backups\\ubuntu.tar to export.",
+            "   - Press [D], then type Y and Enter to unregister permanently.",
+            "3. Diagnostics Examples:",
+            "   - Select a distro, open Diagnostics with [4], then press [F7].",
+            "   - Press [F9], use [Up/Down] or the wheel to select a process.",
+            "   - Press [K] or [X] to send the selected process SIGTERM.",
+            "   - Press [F9] again to hide the process list.",
+            "4. Import and Online Store:",
+            "   - Online Store: press [2], then [R] to load distro identifiers.",
+            "   - Import: press [3], then [Enter], and provide the requested paths.",
+            "   - Example rootfs: C:\\WSL\\Images\\debian-rootfs.tar.",
+            "5. Useful WSL Commands:",
+            "   - List distros: wsl --list --verbose",
+            "   - Run a command: wsl -d Ubuntu -- uname -a",
+            "   - Stop all distros: wsl --shutdown",
+            "   - Manage containers: open [7] Containers; create with wslc run.",
+            "6. Lifecycle and Shortcuts:",
+            "   - [F7] opens a framed Full Diagnostics window; press F7 to close it.",
+            "   - [F8] opens Lifecycle; [1] shutdown, [2] update, [3] rollback.",
+            "   - Lifecycle Update displays command output and exit details.",
+            "7. Virtualization Errors:",
+            "   - 0x80370102 usually means virtualization is disabled in firmware.",
+            "   - 0x80040326 usually means the WSL2 kernel needs an update.",
+            "8. Container Rootfs Workflow:",
+            "   - Export: docker export <container_id> > rootfs.tar",
+            "   - Import: register the rootfs from Tab [3].",
+            "9. Page Controls:",
+            "   - Help shows 10 lines at a time. Use Up/Down or the mouse wheel.",
+            "   - [Q] exits from any screen."
+        };
+        return lines;
+    }
 
     SHORT ConsoleWidth() const {
         CONSOLE_SCREEN_BUFFER_INFO info = {};
@@ -209,7 +273,17 @@ private:
             SetStatus("Selected distro is stopped. Start it first to view processes.", Color::YELLOW);
             return;
         }
-        diagnosticsProcesses = WSL::ListProcesses(Sys::Utf8ToWide(cachedDistros[selectedRow].name));
+        ProcessResult result;
+        diagnosticsProcesses = WSL::ListProcesses(
+            Sys::Utf8ToWide(cachedDistros[selectedRow].name),
+            &result
+        );
+        if (!result.success()) {
+            SetStatus(
+                result.stdErr.empty() ? "Could not load processes for the selected distro." : result.stdErr,
+                Color::RED
+            );
+        }
     }
 
     void MoveDiagnosticSelection(int delta) {
@@ -238,7 +312,7 @@ private:
         if (delta < 0) {
             if (helpScrollOffset > 0) --helpScrollOffset;
         } else {
-            const size_t lineCount = 37;
+            const size_t lineCount = HelpLines().size();
             if (helpScrollOffset + visibleRows < lineCount) ++helpScrollOffset;
         }
     }
@@ -366,13 +440,15 @@ private:
         SetStatus("Glyphs: " + std::string(currentGlyphStyle == GlyphStyle::Ascii ? "Ascii" : currentGlyphStyle == GlyphStyle::Unicode ? "Unicode" : "Nerd Font") + ".", Color::MAGENTA);
     }
 
-    void RefreshDistroCache() {
-        cachedDistros = WSL::ListDistros();
+    ProcessResult RefreshDistroCache() {
+        ProcessResult result;
+        cachedDistros = WSL::ListDistros(&result);
         if (cachedDistros.empty()) {
             selectedRow = 0;
         } else if (selectedRow >= cachedDistros.size()) {
             selectedRow = cachedDistros.size() - 1;
         }
+        return result;
     }
 
     std::string PromptLine(const std::string& promptText) {
@@ -464,6 +540,108 @@ private:
     }
 
 public:
+    bool RunUiSmokeTest() {
+        ApplyTheme(ThemeName::Blue);
+        ApplyGlyphs(GlyphStyle::Ascii);
+
+        cachedDistros = {
+            { true, "Ubuntu-24.04", "Running", "2" },
+            { false, "Custom Linux", "Stopped", "2" }
+        };
+        cachedCatalog = {
+            { "Debian", "Debian GNU/Linux" },
+            { "Ubuntu-24.04", "Ubuntu 24.04 LTS" }
+        };
+        onlineCatalogLoaded = true;
+        cachedContainers = {
+            { "2f19b2ae81b9" },
+            { "example-container" }
+        };
+        containersLoaded = true;
+        diagnosticsProcesses = {
+            { 1, "systemd", "/sbin/init" },
+            { 42, "bash", "bash -l" }
+        };
+        diagnosticsReportLines = {
+            "WSL SUBSYSTEM STATUS",
+            "Default Version: 2",
+            "INSTALLED BINARY REVISIONS",
+            "WSL version: test"
+        };
+        statusMsg = "UI smoke test.";
+
+        std::ostringstream capture;
+        struct CoutGuard {
+            std::streambuf* previous;
+            explicit CoutGuard(std::streambuf* replacement) : previous(std::cout.rdbuf(replacement)) {}
+            ~CoutGuard() { std::cout.rdbuf(previous); }
+        } coutGuard(capture.rdbuf());
+
+        auto renderAndExpect = [&](int tab, void (App::*renderer)(), const char* marker) {
+            currentTab = tab;
+            capture.str("");
+            capture.clear();
+            (this->*renderer)();
+            return capture.str().find(marker) != std::string::npos;
+        };
+
+        if (!renderAndExpect(1, &App::RenderExplorer, "INSTALLED DISTRIBUTIONS")) return false;
+        if (tabHitBoxes.size() != 7) return false;
+
+        InputEvent mouse;
+        mouse.mouseClick = true;
+        mouse.mousePosition.Y = 4;
+        const auto& containersBox = tabHitBoxes.back();
+        mouse.mousePosition.X = static_cast<SHORT>(
+            (static_cast<int>(containersBox.first) + static_cast<int>(containersBox.second)) / 2
+        );
+        HandleMouse(mouse);
+        if (currentTab != 7) return false;
+
+        if (!renderAndExpect(2, &App::RenderCatalog, "AVAILABLE ONLINE DISTRIBUTIONS")) return false;
+        if (!renderAndExpect(3, &App::RenderImportPage, "IMPORT CUSTOM TARBALL")) return false;
+
+        currentTab = 4;
+        showFullDiagnostics = false;
+        showDiagnosticsProcesses = false;
+        capture.str("");
+        capture.clear();
+        RenderDiagnostics();
+        if (capture.str().find("SUBSYSTEM DIAGNOSTICS") == std::string::npos) return false;
+
+        showFullDiagnostics = true;
+        diagnosticsReportOffset = diagnosticsReportLines.size();
+        capture.str("");
+        capture.clear();
+        RenderDiagnostics();
+        if (capture.str().find("FULL DIAGNOSTICS") == std::string::npos ||
+            diagnosticsReportOffset >= diagnosticsReportLines.size()) {
+            return false;
+        }
+
+        showFullDiagnostics = false;
+        showDiagnosticsProcesses = true;
+        selectedProcess = diagnosticsProcesses.size() - 1;
+        diagnosticsProcessOffset = diagnosticsProcesses.size();
+        capture.str("");
+        capture.clear();
+        RenderDiagnostics();
+        if (capture.str().find("PROCESSES (F9 closes)") == std::string::npos ||
+            selectedProcess >= diagnosticsProcesses.size() ||
+            diagnosticsProcessOffset >= diagnosticsProcesses.size()) {
+            return false;
+        }
+
+        showDiagnosticsProcesses = false;
+        if (!renderAndExpect(5, &App::RenderLifecycle, "SUBSYSTEM LIFECYCLE")) return false;
+
+        helpScrollOffset = HelpLines().size();
+        if (!renderAndExpect(6, &App::RenderHelp, "REFERENCE MANUAL")) return false;
+        if (helpScrollOffset >= HelpLines().size()) return false;
+        if (!renderAndExpect(7, &App::RenderContainers, "WSL CONTAINERS")) return false;
+        return true;
+    }
+
     void Run() {
         ApplyTheme(currentTheme);
         ApplyGlyphs(currentGlyphStyle);
@@ -473,10 +651,15 @@ public:
             std::cerr << "WSL Manager requires an interactive Windows console with VT and mouse input support.\n";
             return;
         }
-        Sys::RunWithSpinner("Loading installed WSL distributions", [&]() {
-            RefreshDistroCache();
-            return ProcessResult{ 0, "", "" };
+        ProcessResult initialLoad = Sys::RunWithSpinner("Loading installed WSL distributions", [&]() {
+            return RefreshDistroCache();
         });
+        if (!initialLoad.success()) {
+            SetStatus(
+                initialLoad.stdErr.empty() ? "Could not load installed WSL distributions." : initialLoad.stdErr,
+                Color::RED
+            );
+        }
 
         while (true) {
             std::cout << "\033[?2026h";
@@ -638,10 +821,22 @@ public:
                     }
                 }
             } else if (ch == 'r' || ch == 'R') {
-                cachedCatalog = WSL::ListOnline();
+                ProcessResult result = Sys::RunWithSpinner("Loading online WSL distributions", [&]() {
+                    ProcessResult operation;
+                    cachedCatalog = WSL::ListOnline(&operation);
+                    return operation;
+                });
                 onlineCatalogLoaded = true;
                 catalogOffset = 0;
-                SetStatus("Online catalog refreshed.", Color::GREEN);
+                if (!result.success()) {
+                    cachedCatalog.clear();
+                    SetStatus(
+                        result.stdErr.empty() ? "Could not load the online distribution catalog." : result.stdErr,
+                        Color::RED
+                    );
+                } else {
+                    SetStatus("Online catalog refreshed.", Color::GREEN);
+                }
             } else if (ch == 'm' || ch == 'M' || ch == 13) {
                 currentTab = 1;
             }
@@ -663,11 +858,25 @@ public:
                     SetStatus("Shutdown cancelled.", Color::YELLOW);
                     return;
                 }
-                Sys::RunWithSpinner("Shutting down WSL subsystem", [&]() {
+                const ProcessResult result = Sys::RunWithSpinner("Shutting down WSL subsystem", [&]() {
                     return Sys::Exec({ L"--shutdown" }, 30000);
                 });
-                RefreshDistroCache();
-                SetStatus("All WSL distributions stopped. Memory cleared.", Color::GREEN);
+                lifecycleDetails = "Command: wsl.exe --shutdown\n";
+                lifecycleDetails += "Exit code: " + std::to_string(result.exitCode) + "\n";
+                lifecycleDetails += result.stdOut.empty()
+                    ? "Output: (none)\n"
+                    : "Output:\n" + result.stdOut + "\n";
+                if (!result.stdErr.empty()) lifecycleDetails += "Diagnostics:\n" + result.stdErr + "\n";
+                lifecycleDetails += result.success()
+                    ? "Result: WSL shutdown completed successfully."
+                    : "Result: WSL shutdown failed.";
+                if (result.success()) RefreshDistroCache();
+                SetStatus(
+                    result.success()
+                        ? "All WSL distributions stopped. Memory cleared."
+                        : (result.stdErr.empty() ? "WSL shutdown failed." : result.stdErr),
+                    result.success() ? Color::GREEN : Color::RED
+                );
             } else if (ch == '2') {
                 if (!ConfirmAction("Update WSL components", "This downloads and installs the latest Microsoft WSL components.")) {
                     SetStatus("Update cancelled.", Color::YELLOW);
@@ -691,7 +900,21 @@ public:
                 auto res = Sys::RunWithSpinner("Rolling back WSL kernel", [&]() {
                     return Sys::Exec({ L"--update", L"--rollback" }, 60000);
                 });
-                SetStatus(res.success() ? "WSL kernel rolled back." : res.stdErr, res.success() ? Color::GREEN : Color::RED);
+                lifecycleDetails = "Command: wsl.exe --update --rollback\n";
+                lifecycleDetails += "Exit code: " + std::to_string(res.exitCode) + "\n";
+                lifecycleDetails += res.stdOut.empty()
+                    ? "Output: (none)\n"
+                    : "Output:\n" + res.stdOut + "\n";
+                if (!res.stdErr.empty()) lifecycleDetails += "Diagnostics:\n" + res.stdErr + "\n";
+                lifecycleDetails += res.success()
+                    ? "Result: WSL kernel rollback completed successfully."
+                    : "Result: WSL kernel rollback failed.";
+                SetStatus(
+                    res.success()
+                        ? "WSL kernel rolled back."
+                        : (res.stdErr.empty() ? "WSL kernel rollback failed." : res.stdErr),
+                    res.success() ? Color::GREEN : Color::RED
+                );
             }
             if (ch != '1' && ch != '2' && ch != '3' && input.key != InputKey::Left && input.key != InputKey::Right) {
                 currentTab = 1;
@@ -824,14 +1047,14 @@ private:
                     << DistroLogo(d.name) << " " << std::left << std::setw(25) << d.name
                     << stateCol << std::setw(17) << d.state << Color::RESET
                     << std::setw(14) << d.version
-                    << (isSel ? Color::CYAN + "[Enter]Launch [T]Stop [E]Export [D]Del" : "")
+                    << (isSel ? Color::CYAN + "[Enter]Launch [X]Stop [E]Export [D]Del" : "")
                     << Color::RESET << Color::CLEAR_LINE << "\n";
             }
         }
 
         out << "--------------------------------------------------------------------------------------------------------\n";
         out << Color::BOLD << "SELECTED ACTIONS:\n" << Color::RESET;
-        out << " [Enter] Launch Window   [T] Terminate   [S] Set Default   [2] Upgrade to WSL2   [E] Export   [D] Unregister\n";
+        out << " [Enter] Launch Window   [X] Terminate   [S] Set Default   [V] Upgrade to WSL2   [E] Export   [D] Unregister\n";
         out << RenderFooterString();
         std::cout << out.str() << std::flush;
     }
@@ -839,8 +1062,13 @@ private:
     void HandleActionKeys(int ch) {
         if (cachedDistros.empty() || selectedRow >= cachedDistros.size()) {
             if (ch == 'r' || ch == 'R') {
-                RefreshDistroCache();
-                SetStatus("Distro list refreshed.");
+                const ProcessResult result = RefreshDistroCache();
+                SetStatus(
+                    result.success()
+                        ? "Distro list refreshed."
+                        : (result.stdErr.empty() ? "Could not refresh the distro list." : result.stdErr),
+                    result.success() ? Color::GREEN : Color::RED
+                );
             }
             return;
         }
@@ -862,7 +1090,7 @@ private:
                 } else {
                     SetStatus("Could not launch " + distroName + ".", Color::RED);
                 }
-            } else if (ch == 't' || ch == 'T') { // Terminate
+            } else if (ch == 'x' || ch == 'X') { // Terminate
                 auto res = Sys::RunWithSpinner("Stopping " + cur.name, [&]() {
                     return Sys::Exec({ L"-t", wName }, 20000);
                 });
@@ -874,7 +1102,7 @@ private:
                 });
                 RefreshDistroCache();
                 SetStatus(res.success() ? cur.name + " is now the default distro." : "Error: " + res.stdErr, res.success() ? Color::GREEN : Color::RED);
-            } else if (ch == '2') { // Convert to WSL2
+            } else if (ch == 'v' || ch == 'V') { // Convert to WSL2
                 auto res = Sys::RunWithSpinner("Converting " + cur.name + " to WSL 2 architecture", [&]() {
                     return Sys::Exec({ L"--set-version", wName, L"2" }, 600000);
                 });
@@ -889,11 +1117,17 @@ private:
                         return;
                     }
                     fs::path outFile = fs::path(wTar);
-                    if (fs::exists(outFile) && fs::is_directory(outFile)) {
+                    std::error_code pathError;
+                    const fs::file_status existingStatus = fs::status(outFile, pathError);
+                    if (pathError) {
+                        SetStatus("Cannot inspect export path: " + pathError.message(), Color::RED);
+                        return;
+                    }
+                    if (fs::is_directory(existingStatus)) {
                         SetStatus("Export path must be a file, not a directory.", Color::RED);
                         return;
                     }
-                    if (fs::exists(outFile)) {
+                    if (fs::exists(existingStatus)) {
                         std::cout << "\033[?25h" << Color::RED << "\n [!] Overwrite existing file '" << tar << "'? (y/N): " << Color::RESET;
                         std::string overwrite = PromptLine("");
                         std::cout << "\033[?25l";
@@ -924,8 +1158,13 @@ private:
                     SetStatus(res.success() ? "Unregistered " + cur.name : "Unregister error: " + res.stdErr, res.success() ? Color::GREEN : Color::RED);
                 }
             } else if (ch == 'r' || ch == 'R') {
-                RefreshDistroCache();
-                SetStatus("Distro list refreshed.");
+                const ProcessResult result = RefreshDistroCache();
+                SetStatus(
+                    result.success()
+                        ? "Distro list refreshed."
+                        : (result.stdErr.empty() ? "Could not refresh the distro list." : result.stdErr),
+                    result.success() ? Color::GREEN : Color::RED
+                );
             }
         }
     }
@@ -1042,7 +1281,13 @@ private:
 
         fs::path destinationPath = Utf8Path(dest);
         fileError.clear();
-        if (fs::exists(destinationPath) && !fs::is_directory(destinationPath)) {
+        const fs::file_status destinationStatus = fs::status(destinationPath, fileError);
+        if (fileError) {
+            SetStatus("Import Error: Cannot inspect destination folder: " + fileError.message(), Color::RED);
+            currentTab = 1;
+            return;
+        }
+        if (fs::exists(destinationStatus) && !fs::is_directory(destinationStatus)) {
             SetStatus("Import Error: Destination exists but is not a directory.", Color::RED);
             currentTab = 1;
             return;
@@ -1174,48 +1419,7 @@ private:
         out << RenderHeaderString();
         out << Color::BOLD << Color::CYAN << "[*] REFERENCE MANUAL & TROUBLESHOOTING\n" << Color::RESET;
         out << "--------------------------------------------------------------------------------------------------------\n";
-        const std::vector<std::string> helpLines = {
-            "1. Keyboard Navigation:",
-            "   - [UP/DOWN]    Select a distro or scroll this Help page.",
-            "   - [LEFT/RIGHT] Move between management tabs.",
-            "   - [ENTER/SPACE] Activate the selected action.",
-            "   - [MOUSE WHEEL] Scroll distro, process, or Help lists.",
-            "   - [1-6]        Jump immediately to any management tab.",
-            "   - [T]          Cycle color theme (Silver, Blue, Orange, Black).",
-            "   - [G]          Cycle glyph style (Ascii, Unicode, Nerd Font).",
-            "2. Explorer Examples:",
-            "   - Select Ubuntu with [Up/Down], then press [Enter] to open it.",
-            "   - Press [T] to stop, [S] to set default, or [R] to refresh.",
-            "   - Press [E], then enter D:\\Backups\\ubuntu.tar to export.",
-            "   - Press [D], then type Y and Enter to unregister permanently.",
-            "3. Diagnostics Examples:",
-            "   - Select a distro, open Diagnostics with [4], then press [F7].",
-            "   - Press [F9], use [Up/Down] or the wheel to select a process.",
-            "   - Press [K] or [X] to send the selected process SIGTERM.",
-            "   - Press [F9] again to hide the process list.",
-            "4. Import and Online Store:",
-            "   - Online Store: press [2], then [R] to load distro identifiers.",
-            "   - Import: press [3], then [Enter], and provide the requested paths.",
-            "   - Example rootfs: C:\\WSL\\Images\\debian-rootfs.tar.",
-            "5. Useful WSL Commands:",
-            "   - List distros: wsl --list --verbose",
-            "   - Run a command: wsl -d Ubuntu -- uname -a",
-            "   - Stop all distros: wsl --shutdown",
-            "   - Manage containers: open [7] Containers; create with wslc run.",
-            "6. Lifecycle and Shortcuts:",
-            "   - [F7] opens a framed Full Diagnostics window; press F7 to close it.",
-            "   - [F8] opens Lifecycle; [1] shutdown, [2] update, [3] rollback.",
-            "   - Lifecycle Update displays command output and exit details.",
-            "7. Virtualization Errors:",
-            "   - 0x80370102 usually means virtualization is disabled in firmware.",
-            "   - 0x80040326 usually means the WSL2 kernel needs an update.",
-            "8. Container Rootfs Workflow:",
-            "   - Export: docker export <container_id> > rootfs.tar",
-            "   - Import: register the rootfs from Tab [3].",
-            "9. Page Controls:",
-            "   - Help shows 10 lines at a time. Use Up/Down or the mouse wheel.",
-            "   - [Q] exits from any screen."
-        };
+        const std::vector<std::string>& helpLines = HelpLines();
         const size_t visibleRows = VisibleHelpRows();
         const size_t maxOffset = helpLines.empty() ? 0 : helpLines.size() - 1;
         helpScrollOffset = std::min(helpScrollOffset, maxOffset);
@@ -1224,12 +1428,40 @@ private:
         for (size_t index = helpScrollOffset; index < end; ++index) {
             out << ClipText(helpLines[index], ConsoleWidth() > 2 ? static_cast<size_t>(ConsoleWidth() - 2) : 1) << "\n";
         }
-        out << "\n[Up/Down] or mouse wheel scroll   [1-6] Tabs   [Q] Exit";
+        out << "\n[Up/Down] or mouse wheel scroll   [1-7] Tabs   [Q] Exit";
         std::cout << out.str() << std::flush;
     }
 };
 
-int RunWslManager() {
+int RunWslManagerCli(int argc, wchar_t* argv[]) {
+    if (argc > 2) {
+        PrintUsage(std::wcerr);
+        return 2;
+    }
+    if (argc == 2) {
+        const std::wstring argument = argv[1];
+        if (argument == L"--help" || argument == L"-h") {
+            PrintUsage(std::wcout);
+            return 0;
+        }
+        if (argument == L"--version" || argument == L"-v") {
+            std::wcout << kVersion << L"\n";
+            return 0;
+        }
+        if (argument == L"--self-test-ui") {
+            App app;
+            if (!app.RunUiSmokeTest()) {
+                std::wcerr << L"wslmgr UI self-test failed.\n";
+                return 1;
+            }
+            std::wcout << L"[PASS] wslmgr UI smoke test\n";
+            return 0;
+        }
+        std::wcerr << L"Unknown option: " << argument << L"\n";
+        PrintUsage(std::wcerr);
+        return 2;
+    }
+
     App app;
     app.Run();
     return 0;

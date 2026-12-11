@@ -46,19 +46,21 @@ using Object = std::map<std::string, Value>;
 using Array  = std::vector<Value>;
 
 struct Value {
-    enum Type { NIL, BOOL, NUMBER, STRING, ARRAY, OBJECT } type = NIL;
-    std::variant<std::nullptr_t, bool, double, std::string, Array, Object> data;
+    enum Type { NIL, BOOL, NUMBER, BIGINT, STRING, ARRAY, OBJECT } type = NIL;
+    std::variant<std::nullptr_t, bool, long double, std::string, Array, Object> data;
 
     Value() : type(NIL), data(nullptr) {}
     Value(bool b) : type(BOOL), data(b) {}
-    Value(double d) : type(NUMBER), data(d) {}
+    Value(double d) : type(NUMBER), data(static_cast<long double>(d)) {}
+    Value(long double d) : type(NUMBER), data(d) {}
     Value(const std::string& s) : type(STRING), data(s) {}
     Value(const char* s) : type(STRING), data(std::string(s)) {}
     Value(Array a) : type(ARRAY), data(std::move(a)) {}
     Value(Object o) : type(OBJECT), data(std::move(o)) {}
+    static Value big_integer(std::string s) { Value v; v.type = BIGINT; v.data = std::move(s); return v; }
 
     [[nodiscard]] std::string to_string() const;
-    [[nodiscard]] double to_number() const;
+    [[nodiscard]] long double to_number() const;
     [[nodiscard]] bool to_bool() const;
     [[nodiscard]] Value get_path(const std::string& key) const;
 };

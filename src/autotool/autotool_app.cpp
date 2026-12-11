@@ -69,17 +69,20 @@ int AutotoolApp::run(int argc, char* argv[]) {
         else if (sub_args[0] == "libtool") print_libtool_help();
         else if (sub_args[0] == "build") print_build_help();
         else if (sub_args[0] == "port") print_port_help();
-        else print_main_help();
+        else {
+            cerr << TOOL_NAME << ": error: unknown help topic '" << sub_args[0] << "'\n";
+            return EXIT_FAILURE;
+        }
     } else if (subcommand == "automake") {
-        AutomakeModule::run_automake(sub_args);
+        return AutomakeModule::run_automake(sub_args);
     } else if (subcommand == "autoconf") {
-        AutoconfModule::run_autoconf(sub_args);
+        return AutoconfModule::run_autoconf(sub_args);
     } else if (subcommand == "libtool") {
         return LibtoolModule::run_libtool(sub_args);
     } else if (subcommand == "build") {
-        BuildModule::run_native_build(sub_args);
+        return BuildModule::run_native_build(sub_args);
     } else if (subcommand == "port") {
-        PortModule::run_gnu_port(sub_args);
+        return PortModule::run_gnu_port(sub_args);
     } else {
         cerr << TOOL_NAME << ": error: unknown command '" << subcommand << "'\n";
         print_main_help();

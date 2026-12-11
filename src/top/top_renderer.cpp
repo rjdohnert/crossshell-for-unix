@@ -1,6 +1,17 @@
 #include "process_monitor.hpp"
 #include "process_record.hpp"
 
+int HpUxTopEngine::ConsoleWidth() const {
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (GetConsoleScreenBufferInfo(consoleOutput, &info)) {
+        int visible = static_cast<int>(
+            info.srWindow.Right - info.srWindow.Left + 1);
+        if (visible > 0) return visible;
+        if (info.dwSize.X > 0) return static_cast<int>(info.dwSize.X);
+    }
+    return 80;
+}
+
 std::string HpUxTopEngine::FormatTime(uint64_t totalSec) {
         uint64_t m = totalSec / 60;
         uint64_t s = totalSec % 60;
@@ -55,11 +66,28 @@ void HpUxTopEngine::RenderHeader(const std::vector<ProcessRecord>& procs, double
             else belowThreshold++;
         }
 
-        // Output matching HP-UX Top Screen standard
-        std::cout << "\033[H"; // Move to home (0,0)
+        // Output matching HP-UX Top Screen standard. The caller anchors and
+        // clears the alternate screen so long refreshes cannot scroll the header.
         std::ostringstream header;
+        const int width = ConsoleWidth();
+        if (width < 120) {
+            header << "System: " << hostname << "  " << timeStr << "\r\n"
+                   << "Load: " << std::fixed << std::setprecision(2)
+                   << load1 << " " << load5 << " " << load15 << "\r\n"
+                   << procs.size() << " processes: " << cpuActive << " active, "
+                   << belowThreshold << " idle\r\n"
+                   << "CPU: " << std::fixed << std::setprecision(1)
+                   << cpuUser << "% user, " << cpuSys << "% sys, "
+                   << cpuIdle << "% idle\r\n";
+            if (memoryAvailable)
+                header << "Mem: " << mem.ullAvailPhys / (1024 * 1024) << "M free / "
+                       << mem.ullTotalPhys / (1024 * 1024) << "M\r\n";
+            header << "\r\n";
+            std::cout << header.str();
+            return;
+        }
         header << "System: " << std::left << std::setw(16) << hostname
-               << " " << std::right << std::setw(40) << timeStr << "\r\n"
+               << " " << std::right << std::setw((std::max)(10, width - 27)) << timeStr << "\r\n"
                << "Load averages: " << std::fixed << std::setprecision(2)
                << std::setw(4) << load1 << ", " << std::setw(4) << load5 << ", " << std::setw(4) << load15 << "\r\n"
                << procs.size() << " processes: " << cpuActive << " CPU-active, "
@@ -115,5 +143,5 @@ void HpUxTopEngine::RenderHelp() {
         std::cout << "Press any key to return; Esc and Ctrl+X quit the monitor.";
         std::cout.flush();
         _getch();
-        std::cout << "\033[2J"; // Clear screen returning
+        std::cout << "\033[H\033[2J";
     }

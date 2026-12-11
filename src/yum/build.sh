@@ -1,13 +1,33 @@
 #!/bin/sh
 set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-SOURCE_FILES="yum.c command_line.c command_line_escaping.c winget_dispatch.c windows_update_query.c privilege_check.c windows_update_install.c package_install.c package_remove.c package_search.c package_info.c package_list.c package_upgrade.c repository_list.c repository_add.c repository_remove.c help.c"
 NO_INSTALL=0
 for arg in "$@"; do
     case "$arg" in
         clean|--clean) rm -f *.obj *.o yum.exe *.pdb *.ilk; exit 0 ;;
         --no-install) NO_INSTALL=1 ;;
         *) echo "Unknown option: $arg" >&2; exit 1 ;;
+    esac
+done
+if [ ! -f build_sources.txt ]; then
+    echo "Missing source manifest: build_sources.txt" >&2
+    exit 1
+fi
+SOURCE_FILES=""
+source=""
+while IFS= read -r source || [ -n "$source" ]; do
+    source=$(printf '%s' "$source" | tr -d '\r')
+    [ -n "$source" ] || continue
+    if [ ! -f "$source" ]; then
+        echo "Missing source module: $source" >&2
+        exit 1
+    fi
+    SOURCE_FILES="$SOURCE_FILES $source"
+done < build_sources.txt
+for source in *.c; do
+    case " $SOURCE_FILES " in
+        *" $source "*) ;;
+        *) echo "Source module is not listed in build_sources.txt: $source" >&2; exit 1 ;;
     esac
 done
 if command -v clang >/dev/null 2>&1; then

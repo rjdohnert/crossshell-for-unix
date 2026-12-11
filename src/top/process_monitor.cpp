@@ -10,7 +10,7 @@
 
     HpUxTopEngine::~HpUxTopEngine() {
         if (cursorHidden) {
-            std::cout << "\033[?25h\033[0m\r\n";
+            std::cout << "\033[?25h\033[?7h\033[0m\033[?1049l";
         }
         if (consoleModeSaved) {
             SetConsoleMode(consoleOutput, originalConsoleMode);
@@ -25,15 +25,21 @@
             return false;
         }
 
-        DWORD mode = originalConsoleMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+        DWORD mode = (originalConsoleMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) &
+                     ~ENABLE_WRAP_AT_EOL_OUTPUT;
         if (mode != originalConsoleMode && !SetConsoleMode(consoleOutput, mode)) {
             std::cerr << "top: unable to enable virtual-terminal processing (error "
                       << GetLastError() << ")\r\n";
             return false;
         }
+        if (!SetConsoleMode(consoleOutput, mode)) {
+            std::cerr << "top: unable to set stable console output mode (error "
+                      << GetLastError() << ")\r\n";
+            return false;
+        }
 
         consoleModeSaved = true;
-        std::cout << "\033[?25l";
+        std::cout << "\033[?1049h\033[?7l\033[2J\033[H\033[?25l";
         cursorHidden = true;
         return true;
     }
@@ -50,7 +56,7 @@
             return 2;
         }
 
-        std::cout << "\033[2J";
+        std::cout << "\033[H\033[2J";
         while (running) {
             Update();
             const uint64_t slices = static_cast<uint64_t>(refreshDelaySec) * 10;

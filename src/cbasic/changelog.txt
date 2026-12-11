@@ -1,4 +1,4 @@
-================================================================================
+﻿================================================================================
 CrossBASIC Interpreter & Virtual Machine - Change Log
 ================================================================================
 
@@ -6,6 +6,171 @@ This file tracks changes to cbasic, the CrossShell for UNIX BASIC interpreter.
 cbasic compiles BASIC source to bytecode and executes it in a sandboxed VM,
 with an interactive REPL for program entry, editing, and debugging.
 
+--------------------------------------------------------------------------------
+v5.1 -- 2026-11-21
+--------------------------------------------------------------------------------
+
+USER-DEFINED TYPES (TYPE ... END TYPE)
+--------------------------------------
+* Structured Record & Struct Support:
+  - Added TYPE Name ... field AS Type ... END TYPE composite type declarations.
+  - Instantiation via DIM var AS TypeName with automatic default field values.
+  - Member access syntax: var.field for assignment and expressions.
+  - Array of user-defined types: DIM arr(dims) AS TypeName and arr(idx).field access.
+  - Deep value-copy semantics on struct assignment (pt2 = pt creates isolated copy).
+
+EXPLICIT TYPE DECLARATIONS VIA AS
+---------------------------------
+* Multi-Declaration & Stronger Typing:
+  - Extended DIM to support comma-separated typed variables:
+    DIM count AS INTEGER, label AS STRING, ratio AS DOUBLE, flag AS BOOLEAN
+  - Typed dynamic arrays: DIM arr(10) AS LONG.
+  - Procedure parameter typing: SUB Name(param AS Type, ...) and FUNCTION Name(...) AS Type.
+  - Supported types: INTEGER, LONG, SINGLE, DOUBLE, STRING, BOOLEAN, BYTEBUFFER, and UDTs.
+
+FOR EACH ITERATION (JSON ARRAYS, CSV, BASIC ARRAYS)
+---------------------------------------------------
+* High-Level Collection Iteration:
+  - Added FOR EACH var IN collection ... NEXT [var] syntax.
+  - Seamlessly iterates JSON array strings (extracting each element), comma-delimited strings,
+    raw ByteBuffers (byte by byte), and native BASIC arrays (DIM arr(...)).
+  - Full support for EXIT FOR inside FOR EACH blocks.
+  - Arbitrary nested loop depth.
+
+STRING ESCAPED QUOTES ("")
+--------------------------
+* Classic BASIC Escaping:
+  - Supported double quotes inside string literals ("" -> ") matching Microsoft BASIC standard.
+
+--------------------------------------------------------------------------------
+v5.0 -- 2026-11-21
+--------------------------------------------------------------------------------
+
+HYBRID 6-TYPE VIRTUAL MACHINE TYPING ENGINE
+-------------------------------------------
+* Multi-Variant Dynamic & Explicit Typing:
+  - Upgraded VM Value variant to support: std::monostate (uninitialized),
+    int64_t (exact 64-bit integer), double (64-bit IEEE-754 float),
+    bool (native boolean), std::string (UTF-8 string), and ByteBuffer (raw byte buffer).
+  - Variable type sigils recognized: '%' (Integer), '&' (Long / 64-bit integer),
+    '!' (Single / Float), '#' (Double), '$' (String).
+  - Hexadecimal (&H...) and Octal (&O...) literals are parsed and stored as exact 64-bit integers.
+
+NATIVE 64-BIT INTEGER ARITHMETIC & EXACT BITWISE LOGIC
+------------------------------------------------------
+* Overflow Protection & Bitwise Precision:
+  - Fast-path 64-bit integer arithmetic with automatic double promotion on overflow.
+  - Bitwise operations (AND, OR, XOR, NOT) operate directly on exact 64-bit integers,
+    eliminating 53-bit IEEE-754 precision loss and bit truncation.
+  - Integer division (\) and modulo (MOD) now operate directly on 64-bit integers.
+
+NATIVE BOOLEAN TOKENS & LOGIC
+-----------------------------
+* First-Class Booleans:
+  - Added TRUE and FALSE keywords.
+  - Booleans format as "TRUE" / "FALSE" when printed and coerce seamlessly
+    to numeric 1 / 0 or strings when needed.
+
+BINARY FILE I/O & BYTE BUFFER ENGINE
+------------------------------------
+* Raw Binary File Channels:
+  - Added OPEN ... FOR BINARY AS #ch mode for zero-copy binary streaming.
+  - Added PUT_BYTES #ch, buf statement to stream raw byte buffers to disk.
+  - Added GET_BYTES(ch, count) function returning ByteBuffer.
+  - Added BYTES_TO_HEX$(buf) and HEX_TO_BYTES(hex$) conversion functions.
+  - Added GET_BYTE(buf, idx) and BYTE_LEN(buf) inspection primitives.
+
+WINDOWS HARDENING & UNICODE ENGINE
+----------------------------------
+* Native Windows Subsystem Hardening:
+  - Native UTF-8 console output (CP_UTF8) with Virtual Terminal Processing enabled.
+  - Enhanced REG_GET$ supporting REG_SZ, REG_EXPAND_SZ, REG_DWORD, REG_QWORD (int64_t),
+    REG_BINARY (ByteBuffer), and REG_MULTI_SZ (JSON string array).
+  - Standalone executable bundling tags XOR-obfuscated to eliminate .rdata pooling collisions.
+  - Complete zero-dependency native Windows build with standard Win32 SDK.
+
+--------------------------------------------------------------------------------
+v4.5 -- 2026-11-19
+--------------------------------------------------------------------------------
+
+RECURSION-SAFE LOCAL ACTIVATION FRAMES (SUB & FUNCTION)
+-------------------------------------------------------
+* Isolated Procedure Scopes:
+  - Added VM CallFrame activation records. Parameter variables and local variables
+    assigned inside SUB and FUNCTION blocks are automatically tracked and preserved.
+  - Recursion and re-entrant calls no longer overwrite caller variables, enabling
+    fully recursive algorithms (e.g. recursive factorial, tree traversals).
+
+SELECT CASE MULTI-WAY BRANCHING
+-------------------------------
+* Modern Structured Conditionals:
+  - Added SELECT CASE expr ... CASE ... CASE ELSE ... END SELECT.
+  - Supports exact values (CASE 5), comma-separated value lists (CASE 1, 2, 3),
+    numeric and string ranges (CASE 1 TO 10), and relational expressions (CASE IS > 50).
+
+DYNAMIC ARRAYS & BOUNDS INSPECTION (REDIM, LBOUND, UBOUND)
+----------------------------------------------------------
+* Array Manipulation:
+  - Added REDIM [PRESERVE] arr(...) to dynamically resize arrays with optional
+    preservation of existing elements.
+  - Added LBOUND(arr [, dim]) and UBOUND(arr [, dim]) built-in functions.
+
+IMMUTABLE CONSTANTS (CONST)
+---------------------------
+* Named Constants:
+  - Added CONST name = expr. Any subsequent reassignment to a constant generates
+    a compile-time diagnostic error with caret pointer.
+
+STRING IN-PLACE SLICING ASSIGNMENT (MID$)
+----------------------------------------
+* L-Value MID$:
+  - Added MID$(str$, start [, len]) = expr statement allowing in-place mutation
+    of substrings.
+
+CROSSSHELL & UNIX INTEROPERABILITY
+----------------------------------
+* Shell Execution & Pipelines:
+  - Added SHELL cmd$ to execute external commands and wait for completion.
+  - Added EXEC cmd$ / EXEC(cmd$) statement support and cbasic exec FILE CLI subcommand.
+  - Fixed EXEC factor parsing collision: variables named EXEC (e.g. EXEC = 10 : y = EXEC + 1)
+    no longer trigger spurious FN_EXEC bytecode emission or stack underflow.
+  - Added EXEC$(cmd$) to run external commands via pipe and capture standard output.
+  - Added 16MB DoS memory buffer cap to EXEC$ pipe reads.
+  - Fixed command injection vulnerability in ZIP_PACK and ZIP_UNPACK by verifying paths
+    against shell metacharacters before executing archive tar commands.
+  - Dynamically sized REG_GET$ buffer querying two-pass RegQueryValueExA, eliminating
+    fixed-buffer truncation and overflow risks.
+  - Added kMaxArrayElements (10,000,000) DoS memory threshold to DIM and REDIM allocations.
+  - Protected lexer from number literal conversion overflows (std::stoll, std::stod).
+  - Raised VM step execution limit to 50,000,000 instructions and reset counter on SLEEP.
+  - Added ENVIRON$(name$) and SETENV name$, value$ for environment variable access.
+  - Added ENVIRON$(name$) and SETENV name$, value$ for environment variable access.
+  - Added REG_GET$(root$, key$, value$) for native Windows Registry inspection.
+  - Added --no-sandbox and --sandbox-dir / -root flags for unrestricted filesystem access.
+
+MICRO-SQL DATABASE UPGRADES
+---------------------------
+* WHERE Filtering & UPDATE Statement:
+  - DB_QUERY$ now parses and evaluates WHERE clauses, returning only matching rows.
+  - Added UPDATE table SET col = val WHERE condition statement to DB_EXEC.
+  - DELETE FROM table WHERE condition now properly removes only matching rows.
+
+NETWORKING & JSON HELPERS
+-------------------------
+* Extended REST & JSON Inspection:
+  - Added HTTP_STATUS function returning the numeric HTTP response code of the last request.
+  - Added HTTP_REQUEST$(method$, url$, headers$, body$) for custom HTTP verbs and headers.
+  - Added JSON_LEN(json$) returning array item count.
+  - Added JSON_GET_AT$(json$, index) extracting array elements by index.
+  - Added FREEFILE function returning the lowest unused file channel number.
+
+TUI EDITOR & REPL ENHANCEMENTS
+------------------------------
+* Terminal Code Editing & History:
+  - Added instant disk flush on Ctrl+S in the full-screen TUI editor.
+  - Added full navigation support: Delete, Tab (2-space indent), Home, End, Page Up, Page Down.
+  - Added line numbering gutter and real-time ANSI syntax highlighting in the editor.
+  - Added persistent REPL history across sessions saved to ~/.cbasic_history.
 --------------------------------------------------------------------------------
 v4.4 -- 2026-11-08
 --------------------------------------------------------------------------------

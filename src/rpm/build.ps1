@@ -7,7 +7,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ToolName = 'rpm'
-$SourceFiles = @("archive_extraction_engine.cpp", "base64_codec.cpp", "cng_crypto_engine.cpp", "dependency_engine.cpp", "evr_engine.cpp", "help_formatter.cpp", "persistent_wal_journal.cpp", "rpm_app.cpp", "rpm_database.cpp", "rpm_package.cpp", "rpm.cpp", "scriptlet_runner.cpp", "security_engine.cpp")
+$BuildConfig = @{}
+foreach ($Line in Get-Content (Join-Path $PSScriptRoot 'build_config.txt')) {
+    if ($Line -match '^([^=]+)=(.*)$') { $BuildConfig[$matches[1]] = $matches[2] }
+}
+$SourceFiles = @(Get-Content (Join-Path $PSScriptRoot 'build_sources.txt') | Where-Object { $_.Trim() })
+$Defines = @($BuildConfig.DEFINES -split '\s+' | Where-Object { $_ } | ForEach-Object { "-D$_" })
+$Libraries = @($BuildConfig.LIBRARIES -split '\s+' | Where-Object { $_ })
 Push-Location $PSScriptRoot
 try {
     if ($Clean) {
@@ -21,9 +27,9 @@ try {
         else { throw 'No suitable C++ compiler found (clang++, cl, or g++ required).' }
     }
     switch ($Compiler) {
-        'clang' { & clang++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -o "$ToolName.exe" @SourceFiles -lbcrypt -ladvapi32 -lshell32 -lole32 }
-        'cl' { & cl.exe /nologo /std:c++17 /O2 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX "/Fe:$ToolName.exe" @SourceFiles bcrypt.lib advapi32.lib shell32.lib ole32.lib }
-        'gcc' { & g++ -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX  -o "$ToolName.exe" @SourceFiles -lbcrypt -ladvapi32 -lshell32 -lole32 }
+        'clang' { & clang++ "-std=c++$($BuildConfig.CPP_STANDARD)" "-$($BuildConfig.OPTIMIZATION)" @Defines -o "$ToolName.exe" @SourceFiles @($Libraries | ForEach-Object { "-l$_" }) }
+        'cl' { & cl.exe /nologo "/std:c++$($BuildConfig.CPP_STANDARD)" "/$($BuildConfig.OPTIMIZATION)" /EHsc @($Defines | ForEach-Object { "/D$($_.Substring(2))" }) "/Fe:$ToolName.exe" @SourceFiles @($Libraries | ForEach-Object { "$_.lib" }) }
+        'gcc' { & g++ "-std=c++$($BuildConfig.CPP_STANDARD)" "-$($BuildConfig.OPTIMIZATION)" @Defines -o "$ToolName.exe" @SourceFiles @($Libraries | ForEach-Object { "-l$_" }) }
     }
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $ToolName (exit $LASTEXITCODE)." }
     if (-not $NoInstall) {

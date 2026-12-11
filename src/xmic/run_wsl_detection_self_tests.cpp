@@ -170,6 +170,27 @@ int RunWslDetectionSelfTests() {
         !ParseInteractiveShellSetCommand({ L"set", L"node", L"one", L"two" }, settingKey, settingValue, resetSetting, settingError),
         L"Interactive shell rejects invalid booleans and trailing set values.");
 
+    WmiTargetConfig invalidSshTarget;
+    invalidSshTarget.node = L"-oProxyCommand=bad";
+    expect(BuildSshBaseCommand(invalidSshTarget).empty(),
+        L"SSH target validation rejects option injection.");
+
+    std::vector<std::pair<std::wstring, std::wstring>> capabilityRows;
+    std::wstring capabilityError;
+    expect(ParseSshCapabilityRows(
+        L"{\"PowerShell\":true,\"PowerShellVersion\":\"7.5\",\"Cim\":true,"
+        L"\"Query\":false,\"Json\":true,\"PathSet\":true,\"PathDelete\":false}",
+        capabilityRows,
+        capabilityError) &&
+        capabilityRows.size() == 9 &&
+        capabilityRows[4].second == L"Unavailable" &&
+        capabilityRows[8].first == L"Probe Raw",
+        L"SSH capability JSON is parsed into actual availability states.");
+
+    expect(!ParseSshCapabilityRows(L"{\"unexpected\":true}", capabilityRows, capabilityError) &&
+        !capabilityError.empty(),
+        L"Malformed SSH capability JSON is rejected.");
+
     if (!passed) {
         std::wcerr << L"[Self-test] One or more WMI formatter, WSL, or CLI checks failed." << std::endl;
         return EXIT_WMI_FAILURE;

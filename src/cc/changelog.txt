@@ -1,0 +1,18 @@
+CrossShell cc Changelog
+========================
+
+1.3.0 - 2026-12-05
+-------------------
+
+- Replaced pseudo-object implementation with direct checked functions.
+- Converted compiler discovery and process launch to Unicode Win32 APIs.
+- Corrected Windows quoting for spaces, quotes, empty values, and trailing
+  backslashes.
+- Added validated explicit compiler paths for show, dry-run, and execution.
+- Added compiler-specific response-file support with checked writes and cleanup.
+- Checked all allocations, reallocations, path formatting, process waits, and exit
+  status reads.
+- Added long-path-capable buffers and avoided truncated candidate paths.
+- Narrowed and validated registry/path discovery sources.
+- Added an argument-recording fake compiler regression suite.
+- Preserved backend exit codes and wrapper diagnostic behavior.

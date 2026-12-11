@@ -46,10 +46,28 @@ bool RunProcessDirectCapture(const std::wstring& applicationPath, const std::wst
         }
     }
 
+    HANDLE hJob = CreateJobObjectW(NULL, NULL);
+    if (hJob == NULL) {
+        CloseHandle(childStdInput);
+        CloseHandle(hChildStdOutRead);
+        CloseHandle(hChildStdOutWrite);
+        return false;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jobLimits = {};
+    jobLimits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jobLimits, sizeof(jobLimits))) {
+        CloseHandle(hJob);
+        CloseHandle(childStdInput);
+        CloseHandle(hChildStdOutRead);
+        CloseHandle(hChildStdOutWrite);
+        return false;
+    }
+
     SIZE_T attributeListSize = 0;
     InitializeProcThreadAttributeList(NULL, 1, 0, &attributeListSize);
     if (attributeListSize == 0) {
         CloseHandle(childStdInput);
+        CloseHandle(hJob);
         CloseHandle(hChildStdOutRead);
         CloseHandle(hChildStdOutWrite);
         return false;
@@ -59,6 +77,7 @@ bool RunProcessDirectCapture(const std::wstring& applicationPath, const std::wst
     LPPROC_THREAD_ATTRIBUTE_LIST attributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeListStorage.data());
     if (!InitializeProcThreadAttributeList(attributeList, 1, 0, &attributeListSize)) {
         CloseHandle(childStdInput);
+        CloseHandle(hJob);
         CloseHandle(hChildStdOutRead);
         CloseHandle(hChildStdOutWrite);
         return false;
@@ -95,7 +114,7 @@ bool RunProcessDirectCapture(const std::wstring& applicationPath, const std::wst
             NULL,
             NULL,
             TRUE,
-            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+            CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
             NULL,
             NULL,
             &si.StartupInfo,
@@ -108,6 +127,16 @@ bool RunProcessDirectCapture(const std::wstring& applicationPath, const std::wst
     CloseHandle(hChildStdOutWrite);
 
     if (!created) {
+        CloseHandle(hJob);
+        CloseHandle(hChildStdOutRead);
+        return false;
+    }
+    if (!AssignProcessToJobObject(hJob, pi.hProcess) || ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
+        TerminateJobObject(hJob, ERROR_GEN_FAILURE);
+        WaitForSingleObject(pi.hProcess, kTerminationWaitMs);
+        CloseHandle(hJob);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
         CloseHandle(hChildStdOutRead);
         return false;
     }
@@ -177,13 +206,13 @@ bool RunProcessDirectCapture(const std::wstring& applicationPath, const std::wst
     DWORD processExitCode = 0;
     if (captureFailed) {
         if (WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT) {
-            TerminateProcess(pi.hProcess, ERROR_TIMEOUT);
+            TerminateJobObject(hJob, ERROR_TIMEOUT);
             WaitForSingleObject(pi.hProcess, kTerminationWaitMs);
         }
     } else if (!GetExitCodeProcess(pi.hProcess, &processExitCode)) {
         captureFailed = true;
         if (WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT) {
-            TerminateProcess(pi.hProcess, ERROR_GEN_FAILURE);
+            TerminateJobObject(hJob, ERROR_GEN_FAILURE);
             WaitForSingleObject(pi.hProcess, kTerminationWaitMs);
         }
     } else {
@@ -193,6 +222,7 @@ bool RunProcessDirectCapture(const std::wstring& applicationPath, const std::wst
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     CloseHandle(hChildStdOutRead);
+    CloseHandle(hJob);
 
     if (captureFailed) {
         return false;

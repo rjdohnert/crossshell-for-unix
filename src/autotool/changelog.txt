@@ -9,6 +9,52 @@ processing and compiler probes), automake (Makefile.in generation), libtool
 GNU-port pipeline for Windows.
 
 --------------------------------------------------------------------------------
+v4.4.2 -- 2026-12-11
+--------------------------------------------------------------------------------
+
+This process-execution release moves autoconf compiler probes and libtool
+compile/link operations to argv-based launches. Compiler and flag strings are
+tokenized with quote validation, preserving paths with spaces without invoking
+a command shell.
+
+* Autoconf compile, link, and sizeof probes now use the shared argv process
+  runner and capture diagnostics directly; quoted compiler and flag arguments
+  are preserved.
+* Corrected compiler-family detection for clang/clang++ so probes use the
+  compiler's native argument syntax.
+* Libtool compile, link, and archive commands now use argv-based process
+  execution with argument-aware flag parsing.
+* Executable discovery uses argv-based process calls, avoiding shell parsing
+  when checking PATH or locating Visual Studio.
+* Removed the unused shell-backed process runner so the shared process API
+  exposes only structured argv execution.
+* Added regression tests for quoted include paths, malformed flag quoting, and
+  libtool compilation/linking in paths containing spaces.
+
+--------------------------------------------------------------------------------
+v4.4.1 -- 2026-12-11
+--------------------------------------------------------------------------------
+
+This reliability release makes command failures visible to scripts, removes
+shell parsing from native build process launches, validates the MSYS2 port
+subsystem, and adds regression coverage for failures and paths with spaces.
+
+* Command dispatch now returns the actual status from automake, autoconf, build,
+  port, and libtool instead of reporting failures with a success exit code.
+* Native build compiler invocations use argv-based process execution with
+  Windows-correct argument quoting; source paths containing spaces remain a
+  single argument and do not pass through a command shell.
+* The port command validates subsystem names and project paths, launches MSYS2
+  Bash with a structured argument list, and reports build and dependency-copy
+  failures.
+* Native builds reject malformed job counts and unknown options, detect
+  filesystem/timestamp errors, limit worker counts to pending compilation jobs,
+  use collision-resistant object filenames, and fall back to another available
+  compiler if MSVC environment initialization fails.
+* Added autotool regression tests for CLI statuses, invalid options and
+  subsystems, and incremental builds with spaced source paths.
+
+--------------------------------------------------------------------------------
 v4.4.0 -- 2026-10-31
 --------------------------------------------------------------------------------
 

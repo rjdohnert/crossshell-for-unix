@@ -1,0 +1,53 @@
+xls 2.2.0
+==========
+
+- Recursive scans identify directories by volume serial and file index, preventing
+  duplicate traversal. Reparse-point directories are listed but not followed;
+  an explicitly supplied reparse-point root is scanned.
+- Enumeration, allocation-metadata, volume-query, and memory failures are
+  reported and cause a nonzero exit status. Output-write failures are also
+  reported.
+- Volume roots are resolved with GetVolumePathNameW, including UNC shares and
+  mounted volumes. Volume details are no longer guessed from C:\; unavailable
+  metadata is an error.
+- File allocation uses GetCompressedFileSizeW, which reports on-disk allocation
+  including compressed and sparse files. The P and C attribute markers identify
+  sparse and compressed files. Allocation delta may be negative for those files;
+  it is not labeled as disk slack. Allocation metadata that Windows cannot query
+  causes the scan to fail rather than substituting cluster-rounded estimates.
+  The optional cluster-equivalent column is an estimate based on on-disk bytes
+  divided by the volume cluster size, not a count of physical extents.
+- Wide Windows command-line arguments preserve Unicode paths. One path operand
+  is supported; extra operands are rejected explicitly.
+- Added focused PowerShell integration tests for missing paths, Unicode paths,
+  actual allocation reporting (including sparse files when supported),
+  recursive junction handling when provisionable, redirected output, and
+  optional UNC, mount-point, and inaccessible-path
+  fixtures. Set XLS_TEST_UNC_PATH, XLS_TEST_MOUNT_PATH, or
+  XLS_TEST_INACCESSIBLE_PATH to exercise those optional cases.
+
+Behavior and robustness fixes:
+- Raw byte counts are now the default; -h/--human-readable enables unit suffixes
+  and -b/--bytes explicitly restores raw output.
+- Common combined short options such as -laR are parsed in addition to separate
+  flags.
+- Reverse sorting reverses entries within directory and file groups while keeping
+  directories first.
+- Date sorting compares native FILETIME values instead of round-tripping through
+  local SYSTEMTIME, avoiding DST and ambiguous-local-time ordering errors.
+- Recursive scans use an explicit pending-directory queue rather than recursive
+  C calls, avoiding directory-depth stack exhaustion.
+- UTF-8 stream mode and virtual-terminal console mode setup now report failure.
+- test.ps1 builds and installs the current source by default; -SkipBuild permits
+  testing an existing installed binary.
+- Added regression coverage for raw/human formatting, combined options, reverse
+  group ordering, and deep iterative traversal.
+
+Limitations:
+- UNC and mount-point success tests require accessible fixtures and are skipped
+  unless configured in the environment. The build host may not have such
+  fixtures.
+- Directory reparse points are deliberately not traversed, even when they point
+  outside the requested tree. File reparse points are listed normally.
+- Volume and on-disk-allocation metadata depend on support from the Windows
+  filesystem or remote server; unsupported queries fail the scan.

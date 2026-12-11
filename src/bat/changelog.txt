@@ -1,0 +1,16 @@
+CrossShell bat Changelog
+========================
+
+1.1.0 - 2026-12-05
+-------------------
+
+- Implemented documented -A/--show-all, -f/--force, and --style options.
+- Added all documented language names and stricter language validation.
+- Added strict numeric validation for line ranges and tab widths.
+- Fixed truncation/corruption of identifiers longer than 127 bytes.
+- Added checked input, output, flush, allocation, and close failure paths.
+- Binary rejection now returns nonzero; --force enables binary display.
+- Added line length limits and explicit errors instead of truncation.
+- Removed the unnecessary function-pointer pseudo-object layer.
+- Added a persistent PowerShell regression suite.
+- Updated documentation to match implemented behavior.

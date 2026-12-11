@@ -4,7 +4,7 @@
 
 class CngCrypto {
 public:
-    static std::string calculateFileSha256(const fs::path& filePath);
+    static bool calculateFileSha256(const fs::path& filePath, std::string& digest, std::string& error);
 
-    static std::string calculateMemorySha256(const char* data, size_t len);
+    static bool calculateMemorySha256(const char* data, size_t len, std::string& digest, std::string& error);
 };

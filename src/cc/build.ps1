@@ -21,9 +21,9 @@ try {
         else { throw 'No suitable C compiler found (clang, cl, or gcc required).' }
     }
     switch ($Compiler) {
-        'clang' { & clang -std=c99 -O2 -o "$ToolName.exe" @SourceFiles -ladvapi32  }
+        'clang' { & clang -std=c17 -O2 -municode -o "$ToolName.exe" @SourceFiles -ladvapi32  }
         'cl' { & cl.exe /nologo /std:c17 /O2 "/Fe:$ToolName.exe" @SourceFiles advapi32.lib  }
-        'gcc' { & gcc -std=c99 -O2   -o "$ToolName.exe" @SourceFiles -ladvapi32  }
+        'gcc' { & gcc -std=c17 -O2 -municode -o "$ToolName.exe" @SourceFiles -ladvapi32  }
     }
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $ToolName (exit $LASTEXITCODE)." }
     Write-Host "[$ToolName] Build successful: $ToolName.exe"

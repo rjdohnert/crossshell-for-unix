@@ -48,11 +48,10 @@ bool starts_with(const std::string& value, const std::string& prefix);
 std::string to_upper_identifier(std::string str);
 std::string unquote_m4(const std::string& str);
 std::vector<std::string> split_words(const std::string& text);
+bool split_command_args(const std::string& text, std::vector<std::string>& args);
 std::vector<std::string> split_m4_args(const std::string& text);
 std::string shell_quote(const std::string& value);
 std::string win_to_posix_path(const std::string& win_path);
-
-int run_cmd(const std::string& cmd, std::string& output);
 
 // argv-based process execution that does NOT invoke a shell. Use this for any
 // command built from user-controlled input to avoid shell injection.

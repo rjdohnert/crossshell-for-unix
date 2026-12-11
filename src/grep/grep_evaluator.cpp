@@ -17,6 +17,65 @@ Value ObjectEvaluator::resolve_path(const Value& root, const std::string& path_s
     return current;
 }
 
+bool ObjectEvaluator::valid_expression(const std::string& expression) const {
+    std::string trimmed = GrepStringUtils::Trim(expression);
+    if (trimmed.empty()) return false;
+    if (trimmed.size() >= 2 && trimmed.front() == '(' && trimmed.back() == ')') {
+        int depth = 0;
+        bool closes_at_end = true;
+        char quote = '\0';
+        for (size_t i = 0; i < trimmed.size(); ++i) {
+            const char ch = trimmed[i];
+            if (quote != '\0') {
+                if (ch == quote) quote = '\0';
+                continue;
+            }
+            if (ch == '\'' || ch == '"') quote = ch;
+            else if (ch == '(') ++depth;
+            else if (ch == ')' && --depth == 0 && i + 1 < trimmed.size()) {
+                closes_at_end = false;
+            }
+        }
+        if (closes_at_end && depth == 0 && quote == '\0') {
+            return valid_expression(trimmed.substr(1, trimmed.size() - 2));
+        }
+    }
+    const size_t or_pos = GrepStringUtils::TopLevelOperator(trimmed, "||");
+    if (or_pos != std::string::npos) {
+        return valid_expression(trimmed.substr(0, or_pos)) &&
+               valid_expression(trimmed.substr(or_pos + 2));
+    }
+    const size_t and_pos = GrepStringUtils::TopLevelOperator(trimmed, "&&");
+    if (and_pos != std::string::npos) {
+        return valid_expression(trimmed.substr(0, and_pos)) &&
+               valid_expression(trimmed.substr(and_pos + 2));
+    }
+    if (trimmed.front() == '!') return valid_expression(trimmed.substr(1));
+
+    std::regex operation;
+    std::smatch match;
+    if (!GrepSafe::CompileRegex(R"((.+?)\s*(==|!=|>=|<=|>|<|~|!~)\s*(.+))", operation) ||
+        !std::regex_match(trimmed, match, operation)) {
+        return trimmed.front() == '.' &&
+            trimmed.find_first_of(" \t\r\n()") == std::string::npos;
+    }
+    const std::string lhs = GrepStringUtils::Trim(match[1].str());
+    std::string rhs = GrepStringUtils::Trim(match[3].str());
+    if (lhs.empty() || lhs.front() != '.' || rhs.empty()) return false;
+    if (rhs.size() >= 2 &&
+        ((rhs.front() == '\'' && rhs.back() == '\'') ||
+         (rhs.front() == '"' && rhs.back() == '"'))) {
+        rhs = rhs.substr(1, rhs.size() - 2);
+    } else if (rhs.front() == '.') {
+        return rhs.find_first_of(" \t\r\n()") == std::string::npos;
+    }
+    if (match[2].str() == "~" || match[2].str() == "!~") {
+        std::regex compiled;
+        return GrepSafe::CompileRegex(rhs, compiled, std::regex::ECMAScript);
+    }
+    return true;
+}
+
 bool ObjectEvaluator::eval_expression(const std::string& expr, const Value& obj,
                                       const std::string& raw_line, bool ignore_case) const {
     if (expr.empty()) return true;
@@ -74,17 +133,19 @@ bool ObjectEvaluator::eval_expression(const std::string& expr, const Value& obj,
         if (op == "==") return lhs.to_string() == rhs.to_string();
         if (op == "!=") return lhs.to_string() != rhs.to_string();
         if (op == "~" || op == "!~") {
-            static std::map<std::string, std::regex> regex_cache;
-            std::regex::flag_type flags = std::regex::ECMAScript;
-            if (ignore_case) flags |= std::regex::icase;
+            static std::map<std::string, std::wregex> regex_cache;
+            std::regex_constants::syntax_option_type flags =
+                std::regex_constants::ECMAScript;
+            if (ignore_case) flags |= std::regex_constants::icase;
             const std::string key = (ignore_case ? "i:" : "s:") + rhs.to_string();
             auto cached = regex_cache.find(key);
             if (cached == regex_cache.end()) {
-                std::regex compiled;
+                std::wregex compiled;
                 if (!GrepSafe::CompileRegex(rhs.to_string(), compiled, flags)) return false;
                 cached = regex_cache.emplace(key, std::move(compiled)).first;
             }
-            const bool found = std::regex_search(lhs.to_string(), cached->second);
+            const bool found = std::regex_search(
+                GrepSafe::DecodeUtf8(lhs.to_string()).text, cached->second);
             return op == "~" ? found : !found;
         }
         const double lhs_number = lhs.to_number();

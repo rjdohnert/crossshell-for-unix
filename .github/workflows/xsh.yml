@@ -1,0 +1,45 @@
+name: xsh
+
+on:
+  push:
+    paths:
+      - ".github/workflows/xsh.yml"
+      - "installer/**"
+      - "portable/**"
+      - "release/verify.ps1"
+      - "src/CrossShell/**"
+  pull_request:
+    paths:
+      - ".github/workflows/xsh.yml"
+      - "installer/**"
+      - "portable/**"
+      - "release/verify.ps1"
+      - "src/CrossShell/**"
+
+permissions:
+  contents: read
+
+jobs:
+  hardening:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install WiX Toolset
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 7.0.1
+          $wixDirectory = Join-Path $HOME '.dotnet\tools'
+          & (Join-Path $wixDirectory 'wix.exe') extension add WixToolset.UI.wixext/7.0.0
+          $wixDirectory | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Install LLVM tools
+        shell: pwsh
+        run: choco install llvm -y --no-progress
+      - name: Build and test xsh
+        shell: pwsh
+        run: .\src\CrossShell\test.ps1 -Compiler cl
+      - name: Run AddressSanitizer stress corpus
+        shell: pwsh
+        run: .\src\CrossShell\test-stress.ps1 -Sanitize
+      - name: Build and verify release packages
+        shell: pwsh
+        run: .\release\verify.ps1

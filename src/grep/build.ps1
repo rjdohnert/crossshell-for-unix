@@ -26,10 +26,18 @@ try {
         "grep_options.cpp",
         "grep_evaluator.cpp",
         "grep_search.cpp",
+        "grep_pcre.cpp",
         "grep_pipeline.cpp",
         "grep_app.cpp"
     )
-    $arguments = @("-std=c++17", "-O2") + $sources + @(
+    $arguments = @(
+        "-std=c++17",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror"
+    ) + $sources + @(
         "-lwbemuuid",
         "-lole32",
         "-loleaut32",

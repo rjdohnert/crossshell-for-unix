@@ -23,7 +23,6 @@
 typedef struct {
     bool assume_yes;
     bool verbose;
-    bool quiet;
 } YumContext;
 
 /* --- Win32 Standard Command-Line Escaping --- */

@@ -2,6 +2,7 @@
 #include "file_spec.hpp"
 #include "rpm_format.hpp"
 #include "spec_parser.hpp"
+#include <stdexcept>
 
 SpecParser::SpecParser() {
         // Built-in standard directory macros adapted for Windows
@@ -119,6 +120,8 @@ bool SpecParser::parseFile(const fs::path& specPath) {
         std::string line;
         std::string currentSection = "HEADER";
         std::stringstream sectionBuffer;
+        std::set<std::string> requiredFields;
+        size_t lineNumber = 0;
 
         auto flushSection = [&]() {
             std::string content = sectionBuffer.str();
@@ -138,6 +141,7 @@ bool SpecParser::parseFile(const fs::path& specPath) {
 
         bool firstLine = true;
         while (std::getline(file, line)) {
+            ++lineNumber;
             if (firstLine) {
                 firstLine = false;
                 if (line.size() >= 3 && (unsigned char)line[0] == 0xEF && (unsigned char)line[1] == 0xBB && (unsigned char)line[2] == 0xBF) {
@@ -151,10 +155,24 @@ bool SpecParser::parseFile(const fs::path& specPath) {
 
             if (trimmed.rfind("#", 0) == 0) continue; // Comments
 
-            if (trimmed.rfind("%define", 0) == 0 || trimmed.rfind("%global", 0) == 0) {
+            bool isDefine = trimmed == "%define" ||
+                (trimmed.rfind("%define", 0) == 0 && isspace(static_cast<unsigned char>(trimmed[7])));
+            bool isGlobal = trimmed == "%global" ||
+                (trimmed.rfind("%global", 0) == 0 && isspace(static_cast<unsigned char>(trimmed[7])));
+            if (isDefine || isGlobal) {
+                if (currentSection != "HEADER") {
+                    std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                              << ": macro definitions are only supported in the header.\n";
+                    return false;
+                }
                 std::istringstream iss(trimmed);
                 std::string directive, key, val;
                 iss >> directive >> key;
+                if (key.empty()) {
+                    std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                              << ": macro definition requires a name.\n";
+                    return false;
+                }
                 std::getline(iss, val);
                 size_t vFirst = val.find_first_not_of(" \t");
                 if (vFirst != std::string::npos) val = val.substr(vFirst);
@@ -187,16 +205,43 @@ bool SpecParser::parseFile(const fs::path& specPath) {
                 std::string firstWord;
                 iss >> firstWord;
                 if (isSectionHeader(firstWord)) {
+                    if (firstWord == "%package" || firstWord == "%changelog") {
+                        std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                                  << ": unsupported directive " << firstWord << ".\n";
+                        return false;
+                    }
+                    std::string extra;
+                    if (iss >> extra) {
+                        std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                                  << ": section options are unsupported: " << firstWord << ".\n";
+                        return false;
+                    }
                     flushSection();
                     currentSection = firstWord;
                     continue;
+                }
+                if (firstWord.rfind("%{", 0) != 0 && firstWord.rfind("%%", 0) != 0) {
+                    std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                              << ": unsupported directive " << firstWord << ".\n";
+                    return false;
                 }
             }
 
             if (currentSection == "HEADER") {
                 auto sep = trimmed.find(':');
-                if (sep != std::string::npos) {
+                if (sep == std::string::npos) {
+                    std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                              << ": expected a supported metadata field.\n";
+                    return false;
+                }
+                {
                     std::string key = trimmed.substr(0, sep);
+                    key = stripQuotes(key);
+                    if (key.empty()) {
+                        std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                                  << ": metadata field name is empty.\n";
+                        return false;
+                    }
                     std::string val = trimmed.substr(sep + 1);
                     size_t vFirst = val.find_first_not_of(" \t");
                     if (vFirst != std::string::npos) val = val.substr(vFirst);
@@ -212,31 +257,89 @@ bool SpecParser::parseFile(const fs::path& specPath) {
                         return false;
                     };
 
-                    if (lowerKey == "name") { if (!isCli("name")) { name = val; macros["name"] = val; } }
-                    else if (lowerKey == "version") { if (!isCli("version")) { version = val; macros["version"] = val; } }
-                    else if (lowerKey == "release") { if (!isCli("release")) { release = val; macros["release"] = val; } }
+                    if (lowerKey == "name") { requiredFields.insert("name"); if (!isCli("name")) { name = val; macros["name"] = val; } }
+                    else if (lowerKey == "version") { requiredFields.insert("version"); if (!isCli("version")) { version = val; macros["version"] = val; } }
+                    else if (lowerKey == "release") { requiredFields.insert("release"); if (!isCli("release")) { release = val; macros["release"] = val; } }
                     else if (lowerKey == "epoch") { epoch = val; macros["epoch"] = val; }
-                    else if (lowerKey == "summary") summary = val;
-                    else if (lowerKey == "license") license = val;
+                    else if (lowerKey == "summary") { requiredFields.insert("summary"); summary = val; }
+                    else if (lowerKey == "license") { requiredFields.insert("license"); license = val; }
                     else if (lowerKey == "group") group = val;
                     else if (lowerKey == "url") url = val;
                     else if (lowerKey == "vendor") vendor = val;
                     else if (lowerKey == "packager") packager = val;
                     else if (lowerKey == "buildarch") buildArch = val;
                     else if (lowerKey == "buildroot") buildRoot = val;
-                    else if (lowerKey.rfind("source", 0) == 0) sources.push_back(val);
-                    else if (lowerKey.rfind("patch", 0) == 0) patches.push_back(val);
-                    else if (lowerKey == "requires") parseDependencyList(val, requirements);
-                    else if (lowerKey == "provides") parseDependencyList(val, provides);
-                    else if (lowerKey == "conflicts") parseDependencyList(val, conflicts);
+                    else if (lowerKey == "source" || std::regex_match(lowerKey, std::regex(R"(source[0-9]+)"))) {
+                        if (val.empty()) {
+                            std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                                      << ": source path must not be empty.\n";
+                            return false;
+                        }
+                        sources.push_back(val);
+                    }
+                    else if (lowerKey == "patch" || std::regex_match(lowerKey, std::regex(R"(patch[0-9]+)"))) {
+                        if (val.empty()) {
+                            std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                                      << ": patch path must not be empty.\n";
+                            return false;
+                        }
+                        patches.push_back(val);
+                    }
+                    else if (lowerKey == "requires" || lowerKey == "provides" || lowerKey == "conflicts") {
+                        std::string dependencyError;
+                        std::vector<DependencySpec>* target = lowerKey == "requires" ? &requirements :
+                            (lowerKey == "provides" ? &provides : &conflicts);
+                        if (!parseDependencyList(val, *target, dependencyError)) {
+                            std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                                      << ": invalid " << key << ": " << dependencyError << "\n";
+                            return false;
+                        }
+                    } else {
+                        std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                                  << ": unsupported metadata field " << key << ".\n";
+                        return false;
+                    }
                 }
             } else if (currentSection == "%files") {
-                parseFileDirective(trimmed);
+                std::string fileError;
+                if (!parseFileDirective(trimmed, fileError)) {
+                    std::cerr << "error: " << specPath.string() << ":" << lineNumber
+                              << ": invalid %files entry: " << fileError << "\n";
+                    return false;
+                }
             } else {
                 sectionBuffer << line << "\n";
             }
         }
+        if (file.bad()) {
+            std::cerr << "error: Failed reading spec file: " << specPath.string() << "\n";
+            return false;
+        }
         flushSection();
+
+        for (const auto& field : { "name", "version", "release", "summary", "license" }) {
+            if (!requiredFields.count(field) ||
+                (field == std::string("name") ? name.empty() :
+                 field == std::string("version") ? version.empty() :
+                 field == std::string("release") ? release.empty() :
+                 field == std::string("summary") ? summary.empty() : license.empty())) {
+                std::cerr << "error: " << specPath.string()
+                          << ": required metadata field is missing or empty: " << field << ".\n";
+                return false;
+            }
+        }
+        if (description.empty()) {
+            std::cerr << "error: " << specPath.string() << ": required %description section is missing or empty.\n";
+            return false;
+        }
+        if (epoch.empty() || !std::regex_match(epoch, std::regex(R"([0-9]+)"))) {
+            std::cerr << "error: " << specPath.string() << ": Epoch must be a non-negative integer.\n";
+            return false;
+        }
+        if (buildArch.empty()) {
+            std::cerr << "error: " << specPath.string() << ": BuildArch must not be empty.\n";
+            return false;
+        }
 
         if (buildRoot.empty()) {
             buildRoot = (fs::temp_directory_path() / ("BUILDROOT_" + name + "-" + version + "-" + release)).string();
@@ -245,45 +348,79 @@ bool SpecParser::parseFile(const fs::path& specPath) {
         return true;
     }
 
-void SpecParser::parseDependencyList(const std::string& line, std::vector<DependencySpec>& list) {
-        std::vector<std::string> tokens;
-        std::string current;
-        for (char c : line) {
-            if (c == ',' || isspace((unsigned char)c)) {
-                if (!current.empty()) {
-                    tokens.push_back(stripQuotes(current));
-                    current.clear();
+bool SpecParser::parseDependencyList(const std::string& line, std::vector<DependencySpec>& list, std::string& error) {
+        std::vector<DependencySpec> parsed;
+        size_t start = 0;
+        while (start <= line.size()) {
+            size_t comma = line.find(',', start);
+            std::string item = stripQuotes(line.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+            if (item.empty()) {
+                error = "empty dependency";
+                return false;
+            }
+
+            std::smatch opMatch;
+            std::regex opRegex(R"((>=|<=|==|=|>|<))");
+            bool hasOperator = std::regex_search(item, opMatch, opRegex);
+            DependencySpec dep;
+            if (!hasOperator) {
+                if (item.find_first_of(" \t\r\n") != std::string::npos ||
+                    item.find_first_of("<>=") != std::string::npos) {
+                    error = "dependency names may not contain whitespace or comparison operators: " + item;
+                    return false;
+                }
+                dep.name = item;
+                int depth = 0;
+                for (char c : dep.name) {
+                    if (c == '(') ++depth;
+                    else if (c == ')' && --depth < 0) {
+                        error = "unbalanced dependency name: " + item;
+                        return false;
+                    }
+                }
+                if (depth != 0) {
+                    error = "unbalanced dependency name: " + item;
+                    return false;
                 }
             } else {
-                current.push_back(c);
-            }
-        }
-        if (!current.empty()) tokens.push_back(stripQuotes(current));
-
-        auto isOp = [](const std::string& s) {
-            return s == ">=" || s == "<=" || s == "=" || s == "==" || s == ">" || s == "<";
-        };
-
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            if (tokens[i].empty()) continue;
-            DependencySpec spec;
-            spec.name = tokens[i];
-            if (i + 1 < tokens.size() && isOp(tokens[i + 1])) {
-                std::string op = tokens[++i];
-                if (i + 1 < tokens.size()) {
-                    spec.version = tokens[++i];
-                    if (op == ">=") spec.flags = RPMSENSE_GREATER | RPMSENSE_EQUAL;
-                    else if (op == "<=") spec.flags = RPMSENSE_LESS | RPMSENSE_EQUAL;
-                    else if (op == "=" || op == "==") spec.flags = RPMSENSE_EQUAL;
-                    else if (op == ">") spec.flags = RPMSENSE_GREATER;
-                    else if (op == "<") spec.flags = RPMSENSE_LESS;
+                size_t opPos = static_cast<size_t>(opMatch.position());
+                std::string namePart = stripQuotes(item.substr(0, opPos));
+                std::string rhs = stripQuotes(item.substr(opPos));
+                bool parenthesized = !namePart.empty() && namePart.back() == '(';
+                if (parenthesized) namePart = stripQuotes(namePart.substr(0, namePart.size() - 1));
+                bool closesParenthesis = !rhs.empty() && rhs.back() == ')';
+                if (closesParenthesis) rhs = stripQuotes(rhs.substr(0, rhs.size() - 1));
+                if (parenthesized != closesParenthesis) {
+                    error = "unbalanced version constraint: " + item;
+                    return false;
                 }
+                dep.name = namePart;
+                if (dep.name.empty() || dep.name.find_first_of(" \t\r\n<>=,") != std::string::npos) {
+                    error = "invalid dependency name: " + dep.name;
+                    return false;
+                }
+                std::smatch parsedRhs;
+                if (!std::regex_match(rhs, parsedRhs, std::regex(R"((>=|<=|==|=|>|<)\s*([^\s(),<> =]+))"))) {
+                    error = "comparison operator must have exactly one version: " + item;
+                    return false;
+                }
+                std::string op = parsedRhs[1].str();
+                dep.version = parsedRhs[2].str();
+                if (op == ">=") dep.flags = RPMSENSE_GREATER | RPMSENSE_EQUAL;
+                else if (op == "<=") dep.flags = RPMSENSE_LESS | RPMSENSE_EQUAL;
+                else if (op == "=" || op == "==") dep.flags = RPMSENSE_EQUAL;
+                else if (op == ">") dep.flags = RPMSENSE_GREATER;
+                else dep.flags = RPMSENSE_LESS;
             }
-            list.push_back(spec);
+            parsed.push_back(dep);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
         }
+        list.insert(list.end(), parsed.begin(), parsed.end());
+        return true;
     }
 
-void SpecParser::parseFileDirective(const std::string& line) {
+bool SpecParser::parseFileDirective(const std::string& line, std::string& error) {
         FileSpec spec;
         std::string pathPart = line;
         bool customModeSet = false;
@@ -291,42 +428,65 @@ void SpecParser::parseFileDirective(const std::string& line) {
         // Parse %attr(mode, user, group)
         if (pathPart.rfind("%attr(", 0) == 0) {
             auto closeParen = pathPart.find(')');
-            if (closeParen != std::string::npos) {
-                std::string attrBody = pathPart.substr(6, closeParen - 6);
-                pathPart = pathPart.substr(closeParen + 1);
+            if (closeParen == std::string::npos) {
+                error = "unterminated %attr directive";
+                return false;
+            }
+            std::string attrBody = pathPart.substr(6, closeParen - 6);
+            pathPart = pathPart.substr(closeParen + 1);
 
-                std::stringstream attrSS(attrBody);
-                std::string modeStr;
-                if (std::getline(attrSS, modeStr, ',')) {
-                    size_t mFirst = modeStr.find_first_not_of(" \t-");
-                    if (mFirst != std::string::npos) {
-                        try {
-                            uint32_t oct = static_cast<uint32_t>(std::stoul(modeStr.substr(mFirst), nullptr, 8));
-                            if (oct > 0) {
-                                spec.mode = (oct >= 0100000) ? oct : (0100000 | oct);
-                                customModeSet = true;
-                            }
-                        } catch (...) {}
+            std::stringstream attrSS(attrBody);
+            std::string modeStr;
+            if (std::getline(attrSS, modeStr, ',')) {
+                size_t mFirst = modeStr.find_first_not_of(" \t-");
+                if (mFirst != std::string::npos) {
+                    std::string modeText = modeStr.substr(mFirst);
+                    try {
+                        size_t consumed = 0;
+                        uint32_t oct = static_cast<uint32_t>(std::stoul(modeText, &consumed, 8));
+                        if (consumed != modeText.size() || oct == 0) throw std::invalid_argument("invalid mode");
+                        spec.mode = (oct >= 0100000) ? oct : (0100000 | oct);
+                        customModeSet = true;
+                        spec.modeSpecified = true;
+                    } catch (...) {
+                        error = "invalid mode in %attr directive";
+                        return false;
                     }
                 }
             }
         }
 
-        // Parse %config and %doc directives
-        if (pathPart.rfind("%config(noreplace)", 0) == 0) {
+        pathPart = stripQuotes(pathPart);
+        auto consumeDirective = [&](const std::string& directive) {
+            if (pathPart == directive ||
+                (pathPart.size() > directive.size() && pathPart.compare(0, directive.size(), directive) == 0 &&
+                 isspace(static_cast<unsigned char>(pathPart[directive.size()])))) {
+                pathPart = stripQuotes(pathPart.substr(directive.size()));
+                return true;
+            }
+            return false;
+        };
+
+        if (pathPart.rfind("%config(noreplace)", 0) == 0 &&
+            (pathPart.size() == 18 || isspace(static_cast<unsigned char>(pathPart[18])))) {
             spec.flags |= (RPMFILE_CONFIG | RPMFILE_NOREPLACE);
-            pathPart = pathPart.substr(18);
-        } else if (pathPart.rfind("%config", 0) == 0) {
+            pathPart = stripQuotes(pathPart.substr(18));
+        } else if (consumeDirective("%config")) {
             spec.flags |= RPMFILE_CONFIG;
-            pathPart = pathPart.substr(7);
-        } else if (pathPart.rfind("%doc", 0) == 0) {
+        } else if (consumeDirective("%doc")) {
             spec.flags |= RPMFILE_DOC;
-            pathPart = pathPart.substr(4);
-        } else if (pathPart.rfind("%dir", 0) == 0) {
-            pathPart = pathPart.substr(4);
+        } else if (consumeDirective("%dir")) {
+            spec.directory = true;
+        } else if (!pathPart.empty() && pathPart[0] == '%') {
+            error = "unsupported file directive";
+            return false;
         }
 
         pathPart = stripQuotes(pathPart);
+        if (pathPart.empty()) {
+            error = "file path is empty";
+            return false;
+        }
         spec.path = expand(pathPart);
 
         if (!customModeSet) {
@@ -336,4 +496,5 @@ void SpecParser::parseFileDirective(const std::string& line) {
                          spec.path.find(".ps1") != std::string::npos) ? 0100755 : 0100644;
         }
         files.push_back(spec);
+        return true;
     }

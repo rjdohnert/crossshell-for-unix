@@ -33,3 +33,43 @@ BUG FIXES
     overflow.
   - Registry method inputs and WMI method-call string allocations now report
     allocation and parameter-setting failures.
+
+--------------------------------------------------------------------------------
+2026-11-30
+--------------------------------------------------------------------------------
+
+BUG FIXES AND HARDENING
+-----------------------
+* Structured Output:
+  - Multi-query presets now emit one valid JSON or CSV document.
+  - CSV schemas are unioned across result sets so every row has the same columns.
+  - No-data state is reset per query and calculated across complete presets.
+  - PowerShell transports force one-row JSON results to remain arrays.
+
+* Process Safety:
+  - Captured, benchmark, interactive-shell, and script child processes run in
+    kill-on-close job objects.
+  - Child process trees are terminated on timeout instead of leaking descendants.
+  - Benchmark and shell child processes now time out after five minutes.
+
+* Transport Reliability:
+  - WinRM and SSH PowerShell backends use terminating error semantics.
+  - SSH capability JSON is parsed into actual availability states.
+  - SSH destinations beginning with '-' are rejected, and batch mode plus a
+    connection timeout are applied by default.
+  - SSH key passphrase byte buffers are securely erased after use.
+  - WSL detection continues through direct registry and CLI fallbacks when the
+    ROOT\DEFAULT WMI provider is unavailable.
+
+* Data Conversion:
+  - DCOM property updates honor scalar boolean, integer, and floating-point CIM
+    types rather than sending every value as a string.
+  - Native WinRM integer scalar and array conversions reject overflow instead of
+    silently wrapping into narrower MI types.
+
+* CLI and Tests:
+  - Unknown option-like arguments return exit code 2 instead of unknown-command
+    code 3.
+  - Self-tests cover SSH option injection and capability JSON parsing.
+  - Added PowerShell integration tests for JSON/CSV preset validity, no-data-safe
+    output, exit-code classification, self-tests, and the normal build.

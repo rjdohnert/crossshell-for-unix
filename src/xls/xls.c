@@ -22,8 +22,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <wchar.h>
+#include <fcntl.h>
+#include <io.h>
 
-#define XLS_VERSION "2.1.0"
+#define XLS_VERSION L"2.2.0"
 #define MAX_PATH_EXT 32768
 
 /* ========================================================================= */
@@ -46,11 +48,13 @@ typedef struct CliOptions {
     bool reverseSort;     /* -r, --reverse */
     bool noColor;         /* -n, --no-color */
     bool showHelp;        /* -H, --help */
+    bool rawSizes;        /* -b, --bytes */
     SortCriteria sortBy;  /* -s, --sort <name|ext|size|date> */
     wchar_t targetPath[MAX_PATH_EXT];
+    bool pathSpecified;
 
     /* Member Methods */
-    bool (*Parse)(struct CliOptions* this, int argc, char** argv);
+    bool (*Parse)(struct CliOptions* this, int argc, wchar_t** argv);
     void (*PrintHelp)(const struct CliOptions* this);
 } CliOptions;
 
@@ -63,33 +67,36 @@ static void CliOptions_PrintHelp(const CliOptions* this) {
         L"    xls [OPTIONS...] [PATH]\n\n"
         L"DESCRIPTION\n"
         L"    xls reproduces the extended file telemetry for Windows NT filesystem.\n"
-        L"    Displays raw file sizes alongside sector/cluster allocations, disk slack,\n"
-        L"    extended NTFS/DOS file attributes (RHSADCE), and volume cluster usage.\n\n"
+        L"    Displays raw file sizes alongside on-disk allocation metadata and volume usage.\n"
+        L"    Compressed and sparse files are measured using Windows allocation metadata.\n\n"
         L"OPTIONS\n"
         L"    -a, --all\n"
         L"        Include hidden and system files (hidden by default).\n"
         L"    -l, --long\n"
         L"        Full extended listing (timestamps, allocations, attributes, names).\n"
         L"    -c, --clusters\n"
-        L"        Display allocated cluster count per file.\n"
+        L"        Display cluster-equivalents estimated from on-disk allocation.\n"
         L"    -s, --sort <name|ext|size|date>\n"
         L"        Sort entries by criteria. Default is 'name'.\n"
         L"    -r, --reverse\n"
         L"        Reverse order while sorting.\n"
         L"    -h, --human-readable\n"
-        L"        (Default) Display capacities with unit suffixes (B, KB, MB, GB, TB).\n"
+        L"        Display capacities with unit suffixes (B, KB, MB, GB, TB).\n"
+        L"    -b, --bytes\n"
+        L"        Display raw byte counts (default).\n"
         L"    -V, --version\n"
         L"        Display version information and exit.\n"
         L"    -R, --recursive\n"
-        L"        Recursively scan and list subdirectories.\n"
+        L"        Reparse-point directories are listed but never followed.\n"
         L"    -n, --no-color\n"
         L"        Disable ANSI terminal coloring.\n"
         L"    -H, --help\n"
         L"        Display this manual and exit.\n\n"
+        L"Only one path operand is supported. Additional operands are rejected.\n\n"
         L"NTFS ATTRIBUTE FLAGS\n"
         L"    R = Read-Only      A = Archive         C = Compressed\n"
         L"    H = Hidden         D = Directory       E = Encrypted\n"
-        L"    S = System         L = Reparse/Link\n\n"
+        L"    S = System         P = Sparse          L = Reparse/Link\n\n"
         L"EXAMPLES\n"
         L"    xls -l -c C:\\Windows\n"
         L"    xls -l -s size -r -h\n"
@@ -97,53 +104,88 @@ static void CliOptions_PrintHelp(const CliOptions* this) {
     );
 }
 
-static bool CliOptions_Parse(CliOptions* this, int argc, char** argv) {
+static bool CliOptions_Parse(CliOptions* this, int argc, wchar_t** argv) {
+    bool positionalOnly = false;
     for (int i = 1; i < argc; ++i) {
-        char* arg = argv[i];
+        wchar_t* arg = argv[i];
 
-        if (strcmp(arg, "-H") == 0 || strcmp(arg, "--help") == 0) {
+        if (!positionalOnly && wcscmp(arg, L"--") == 0) {
+            positionalOnly = true;
+        } else if (!positionalOnly && (wcscmp(arg, L"-H") == 0 || wcscmp(arg, L"--help") == 0)) {
             this->showHelp = true;
             return true;
-        } else if (strcmp(arg, "-V") == 0 || strcmp(arg, "--version") == 0) {
-            wprintf(L"xls version %hs\n", XLS_VERSION);
+        } else if (!positionalOnly && (wcscmp(arg, L"-V") == 0 || wcscmp(arg, L"--version") == 0)) {
+            wprintf(L"xls version %ls\n", XLS_VERSION);
             wprintf(L"Copyright (C) 2026 PC/OpenSystems LLC.\n");
             exit(EXIT_SUCCESS);
-        } else if (strcmp(arg, "-a") == 0 || strcmp(arg, "--all") == 0) {
+        } else if (!positionalOnly && (wcscmp(arg, L"-a") == 0 || wcscmp(arg, L"--all") == 0)) {
             this->showAll = true;
-        } else if (strcmp(arg, "-l") == 0 || strcmp(arg, "--long") == 0) {
+        } else if (!positionalOnly && (wcscmp(arg, L"-l") == 0 || wcscmp(arg, L"--long") == 0)) {
             this->longListing = true;
-        } else if (strcmp(arg, "-c") == 0 || strcmp(arg, "--clusters") == 0) {
+        } else if (!positionalOnly && (wcscmp(arg, L"-c") == 0 || wcscmp(arg, L"--clusters") == 0)) {
             this->showClusters = true;
             this->longListing = true;
-        } else if (strcmp(arg, "-R") == 0 || strcmp(arg, "--recursive") == 0) {
+        } else if (!positionalOnly && (wcscmp(arg, L"-R") == 0 || wcscmp(arg, L"--recursive") == 0)) {
             this->recursive = true;
-        } else if (strcmp(arg, "-r") == 0 || strcmp(arg, "--reverse") == 0) {
+        } else if (!positionalOnly && (wcscmp(arg, L"-r") == 0 || wcscmp(arg, L"--reverse") == 0)) {
             this->reverseSort = true;
-        } else if (strcmp(arg, "-h") == 0 || strcmp(arg, "--human-readable") == 0) {
+        } else if (!positionalOnly && (wcscmp(arg, L"-h") == 0 || wcscmp(arg, L"--human-readable") == 0)) {
             this->humanReadable = true;
-        } else if (strcmp(arg, "-n") == 0 || strcmp(arg, "--no-color") == 0) {
+            this->rawSizes = false;
+        } else if (!positionalOnly && (wcscmp(arg, L"-b") == 0 || wcscmp(arg, L"--bytes") == 0)) {
+            this->humanReadable = false;
+            this->rawSizes = true;
+        } else if (!positionalOnly && arg[0] == L'-' && arg[1] != L'-' && arg[1] != L'\0') {
+            bool validGroup = true;
+            for (const wchar_t* flag = arg + 1; *flag; ++flag) {
+                switch (*flag) {
+                case L'a': this->showAll = true; break;
+                case L'l': this->longListing = true; break;
+                case L'c': this->showClusters = true; this->longListing = true; break;
+                case L'R': this->recursive = true; break;
+                case L'r': this->reverseSort = true; break;
+                case L'h': this->humanReadable = true; this->rawSizes = false; break;
+                case L'b': this->humanReadable = false; this->rawSizes = true; break;
+                case L'n': this->noColor = true; break;
+                default: validGroup = false; break;
+                }
+                if (!validGroup) break;
+            }
+            if (!validGroup) {
+                fwprintf(stderr, L"xls: Unknown option '%ls'. Try 'xls -H' for help.\n", arg);
+                return false;
+            }
+        } else if (!positionalOnly && (wcscmp(arg, L"-n") == 0 || wcscmp(arg, L"--no-color") == 0)) {
             this->noColor = true;
-        } else if (strcmp(arg, "-s") == 0 || strcmp(arg, "--sort") == 0) {
+        } else if (!positionalOnly && (wcscmp(arg, L"-s") == 0 || wcscmp(arg, L"--sort") == 0)) {
             if (i + 1 < argc) {
-                char* criteria = argv[++i];
-                if (_stricmp(criteria, "name") == 0)      this->sortBy = SORT_NAME;
-                else if (_stricmp(criteria, "ext") == 0)  this->sortBy = SORT_EXT;
-                else if (_stricmp(criteria, "size") == 0) this->sortBy = SORT_SIZE;
-                else if (_stricmp(criteria, "date") == 0) this->sortBy = SORT_DATE;
+                wchar_t* criteria = argv[++i];
+                if (_wcsicmp(criteria, L"name") == 0)      this->sortBy = SORT_NAME;
+                else if (_wcsicmp(criteria, L"ext") == 0)  this->sortBy = SORT_EXT;
+                else if (_wcsicmp(criteria, L"size") == 0) this->sortBy = SORT_SIZE;
+                else if (_wcsicmp(criteria, L"date") == 0) this->sortBy = SORT_DATE;
                 else {
-                    fprintf(stderr, "xls: Invalid sort criteria '%s'.\n", criteria);
+                    fwprintf(stderr, L"xls: Invalid sort criteria '%ls'.\n", criteria);
                     return false;
                 }
             } else {
-                fprintf(stderr, "xls: Option '%s' requires an argument.\n", arg);
+                fwprintf(stderr, L"xls: Option '%ls' requires an argument.\n", arg);
                 return false;
             }
-        } else if (arg[0] == '-') {
-            fprintf(stderr, "xls: Unknown option '%s'. Try 'xls -H' for help.\n", arg);
+        } else if (!positionalOnly && arg[0] == L'-') {
+            fwprintf(stderr, L"xls: Unknown option '%ls'. Try 'xls -H' for help.\n", arg);
             return false;
         } else {
-            /* Treat as target directory path */
-            MultiByteToWideChar(CP_UTF8, 0, arg, -1, this->targetPath, MAX_PATH_EXT);
+            if (this->pathSpecified) {
+                fwprintf(stderr, L"xls: Multiple path operands are not supported: '%ls'.\n", arg);
+                return false;
+            }
+            if (wcslen(arg) >= MAX_PATH_EXT) {
+                fwprintf(stderr, L"xls: Path operand is too long.\n");
+                return false;
+            }
+            wcscpy_s(this->targetPath, MAX_PATH_EXT, arg);
+            this->pathSpecified = true;
         }
     }
     return true;
@@ -153,6 +195,7 @@ CliOptions* CliOptions_Create(void) {
     CliOptions* obj = (CliOptions*)calloc(1, sizeof(CliOptions));
     if (!obj) return NULL;
     obj->sortBy = SORT_NAME;
+    obj->rawSizes = true;
     wcscpy_s(obj->targetPath, MAX_PATH_EXT, L".");
     obj->Parse = CliOptions_Parse;
     obj->PrintHelp = CliOptions_PrintHelp;
@@ -168,60 +211,64 @@ void CliOptions_Destroy(CliOptions* this) {
 /* ========================================================================= */
 
 typedef struct VolumeInfo {
-    wchar_t rootPath[MAX_PATH];
+    wchar_t rootPath[MAX_PATH_EXT];
     wchar_t volumeLabel[MAX_PATH];
     wchar_t fileSystem[MAX_PATH];
     DWORD serialNumber;
     DWORD sectorsPerCluster;
     DWORD bytesPerSector;
-    DWORD clusterSize;
+    uint64_t clusterSize;
     uint64_t freeBytes;
     uint64_t totalBytes;
 
     /* Member Methods */
     bool (*Query)(struct VolumeInfo* this, const wchar_t* path);
-    uint64_t (*CalculateAllocation)(const struct VolumeInfo* this, uint64_t fileSize);
 } VolumeInfo;
-
-static uint64_t VolumeInfo_CalculateAllocation(const VolumeInfo* this, uint64_t fileSize) {
-    if (fileSize == 0 || this->clusterSize == 0) return 0;
-    return ((fileSize + this->clusterSize - 1) / this->clusterSize) * this->clusterSize;
-}
 
 static bool VolumeInfo_Query(VolumeInfo* this, const wchar_t* path) {
     wchar_t fullPath[MAX_PATH_EXT];
-    if (!GetFullPathNameW(path, MAX_PATH_EXT, fullPath, NULL)) {
+    DWORD fullPathLength = GetFullPathNameW(path, MAX_PATH_EXT, fullPath, NULL);
+    if (!fullPathLength || fullPathLength >= MAX_PATH_EXT) {
+        if (fullPathLength >= MAX_PATH_EXT) SetLastError(ERROR_FILENAME_EXCED_RANGE);
         return false;
     }
 
-    /* Extract drive root (e.g., C:\) */
-    if (fullPath[1] == L':' && fullPath[2] == L'\\') {
-        wcsncpy_s(this->rootPath, MAX_PATH, fullPath, 3);
-        this->rootPath[3] = L'\0';
-    } else {
-        wcscpy_s(this->rootPath, MAX_PATH, L"C:\\");
+    if (!GetVolumePathNameW(fullPath, this->rootPath, MAX_PATH_EXT)) {
+        return false;
     }
 
-    GetVolumeInformationW(
+    if (!GetVolumeInformationW(
         this->rootPath,
         this->volumeLabel, MAX_PATH,
         &this->serialNumber,
         NULL, NULL,
         this->fileSystem, MAX_PATH
-    );
-
-    DWORD numFreeClusters = 0, totalClusters = 0;
-    if (GetDiskFreeSpaceW(this->rootPath,
-                          &this->sectorsPerCluster,
-                          &this->bytesPerSector,
-                          &numFreeClusters,
-                          &totalClusters)) {
-        this->clusterSize = this->sectorsPerCluster * this->bytesPerSector;
-        this->freeBytes = (uint64_t)numFreeClusters * this->clusterSize;
-        this->totalBytes = (uint64_t)totalClusters * this->clusterSize;
-    } else {
-        this->clusterSize = 4096; /* fallback standard cluster */
+    )) {
+        return false;
     }
+
+    DWORD freeClusters, totalClusters;
+    if (!GetDiskFreeSpaceW(this->rootPath,
+                           &this->sectorsPerCluster,
+                           &this->bytesPerSector,
+                           &freeClusters,
+                           &totalClusters)) {
+        return false;
+    }
+    (void)freeClusters;
+    (void)totalClusters;
+    this->clusterSize = (uint64_t)this->sectorsPerCluster * this->bytesPerSector;
+    if (this->clusterSize == 0) {
+        SetLastError(ERROR_INVALID_DATA);
+        return false;
+    }
+
+    ULARGE_INTEGER availableBytes, totalBytes, freeBytes;
+    if (!GetDiskFreeSpaceExW(this->rootPath, &availableBytes, &totalBytes, &freeBytes)) {
+        return false;
+    }
+    this->freeBytes = freeBytes.QuadPart;
+    this->totalBytes = totalBytes.QuadPart;
     return true;
 }
 
@@ -229,7 +276,6 @@ VolumeInfo* VolumeInfo_Create(void) {
     VolumeInfo* obj = (VolumeInfo*)calloc(1, sizeof(VolumeInfo));
     if (!obj) return NULL;
     obj->Query = VolumeInfo_Query;
-    obj->CalculateAllocation = VolumeInfo_CalculateAllocation;
     return obj;
 }
 
@@ -246,8 +292,9 @@ typedef struct FileEntry {
     wchar_t ext[32];
     uint64_t size;
     uint64_t allocatedSize;
-    uint32_t clusterCount;
+    uint64_t clusterCount;
     DWORD attributes;
+    FILETIME writeTime;
     SYSTEMTIME writeTimeLocal;
     bool isDirectory;
 
@@ -258,7 +305,7 @@ typedef struct FileEntry {
 
 static void FileEntry_GetAttributeString(const FileEntry* this, wchar_t* outBuf, size_t maxLen) {
     /* NTFS: R H S A D C E L */
-    swprintf_s(outBuf, maxLen, L"%c%c%c%c%c%c%c%c",
+    swprintf_s(outBuf, maxLen, L"%c%c%c%c%c%c%c%c%c",
         (this->attributes & FILE_ATTRIBUTE_READONLY)   ? L'R' : L'.',
         (this->attributes & FILE_ATTRIBUTE_HIDDEN)     ? L'H' : L'.',
         (this->attributes & FILE_ATTRIBUTE_SYSTEM)     ? L'S' : L'.',
@@ -266,12 +313,16 @@ static void FileEntry_GetAttributeString(const FileEntry* this, wchar_t* outBuf,
         (this->attributes & FILE_ATTRIBUTE_DIRECTORY)  ? L'D' : L'.',
         (this->attributes & FILE_ATTRIBUTE_COMPRESSED) ? L'C' : L'.',
         (this->attributes & FILE_ATTRIBUTE_ENCRYPTED)  ? L'E' : L'.',
+        (this->attributes & FILE_ATTRIBUTE_SPARSE_FILE) ? L'P' : L'.',
         (this->attributes & FILE_ATTRIBUTE_REPARSE_POINT) ? L'L' : L'.'
     );
 }
 
 static void FileEntry_FormatSize(uint64_t bytes, bool human, wchar_t* outBuf, size_t maxLen) {
-    (void)human; /* sizes are always presented in KB/MB/GB now */
+    if (!human) {
+        swprintf_s(outBuf, maxLen, L"%llu", (unsigned long long)bytes);
+        return;
+    }
     const wchar_t* units[] = { L"B", L"KB", L"MB", L"GB", L"TB" };
     int idx = 0;
     double dBytes = (double)bytes;
@@ -286,9 +337,27 @@ static void FileEntry_FormatSize(uint64_t bytes, bool human, wchar_t* outBuf, si
     }
 }
 
-FileEntry* FileEntry_Create(const WIN32_FIND_DATAW* ffd, const VolumeInfo* vol) {
+static bool QueryOnDiskAllocation(const wchar_t* path, uint64_t* allocation, DWORD* error) {
+    DWORD high = 0;
+    SetLastError(ERROR_SUCCESS);
+    DWORD low = GetCompressedFileSizeW(path, &high);
+    DWORD queryError = GetLastError();
+    if (low == INVALID_FILE_SIZE && queryError != ERROR_SUCCESS) {
+        *error = queryError;
+        return false;
+    }
+    *allocation = ((uint64_t)high << 32) | low;
+    return true;
+}
+
+static bool FileEntry_Create(const WIN32_FIND_DATAW* ffd, const VolumeInfo* vol,
+                             const wchar_t* fullPath, FileEntry** outEntry, DWORD* error) {
+    *outEntry = NULL;
     FileEntry* obj = (FileEntry*)calloc(1, sizeof(FileEntry));
-    if (!obj) return NULL;
+    if (!obj) {
+        *error = ERROR_NOT_ENOUGH_MEMORY;
+        return false;
+    }
 
     wcsncpy_s(obj->name, MAX_PATH, ffd->cFileName, _TRUNCATE);
     obj->attributes = ffd->dwFileAttributes;
@@ -312,18 +381,27 @@ FileEntry* FileEntry_Create(const WIN32_FIND_DATAW* ffd, const VolumeInfo* vol) 
         ul.LowPart = ffd->nFileSizeLow;
         ul.HighPart = ffd->nFileSizeHigh;
         obj->size = ul.QuadPart;
-        obj->allocatedSize = vol->CalculateAllocation(vol, obj->size);
-        obj->clusterCount = (vol->clusterSize > 0) ? (uint32_t)(obj->allocatedSize / vol->clusterSize) : 0;
+        if (!QueryOnDiskAllocation(fullPath, &obj->allocatedSize, error)) {
+            free(obj);
+            return false;
+        }
+        obj->clusterCount = 0;
+        if (vol->clusterSize > 0) {
+            obj->clusterCount = obj->allocatedSize / vol->clusterSize;
+            if (obj->allocatedSize % vol->clusterSize) obj->clusterCount++;
+        }
     }
 
     /* Timestamp Conversion to Local */
+    obj->writeTime = ffd->ftLastWriteTime;
     FILETIME ftLocal;
     FileTimeToLocalFileTime(&ffd->ftLastWriteTime, &ftLocal);
     FileTimeToSystemTime(&ftLocal, &obj->writeTimeLocal);
 
     obj->GetAttributeString = FileEntry_GetAttributeString;
     obj->FormatSize = FileEntry_FormatSize;
-    return obj;
+    *outEntry = obj;
+    return true;
 }
 
 void FileEntry_Destroy(FileEntry* this) {
@@ -348,6 +426,7 @@ typedef struct FileCollection {
 static bool FileCollection_Add(FileCollection* this, FileEntry* entry) {
     if (this->count >= this->capacity) {
         size_t newCap = this->capacity == 0 ? 64 : this->capacity * 2;
+        if (newCap < this->capacity || newCap > SIZE_MAX / sizeof(FileEntry*)) return false;
         FileEntry** newItems = (FileEntry**)realloc(this->items, newCap * sizeof(FileEntry*));
         if (!newItems) return false;
         this->items = newItems;
@@ -386,10 +465,8 @@ static int CompDate(const void* a, const void* b) {
     const FileEntry* fa = *(const FileEntry**)a;
     const FileEntry* fb = *(const FileEntry**)b;
     if (fa->isDirectory != fb->isDirectory) return fa->isDirectory ? -1 : 1;
-    FILETIME fta, ftb;
-    SystemTimeToFileTime(&fa->writeTimeLocal, &fta);
-    SystemTimeToFileTime(&fb->writeTimeLocal, &ftb);
-    return CompareFileTime(&fta, &ftb);
+    const LONG cmp = CompareFileTime(&fa->writeTime, &fb->writeTime);
+    return cmp != 0 ? (cmp < 0 ? -1 : 1) : _wcsicmp(fa->name, fb->name);
 }
 
 static void FileCollection_Sort(FileCollection* this, SortCriteria criteria, bool reverse) {
@@ -404,10 +481,19 @@ static void FileCollection_Sort(FileCollection* this, SortCriteria criteria, boo
     qsort(this->items, this->count, sizeof(FileEntry*), comparator);
 
     if (reverse) {
-        for (size_t i = 0; i < this->count / 2; ++i) {
-            FileEntry* tmp = this->items[i];
-            this->items[i] = this->items[this->count - 1 - i];
-            this->items[this->count - 1 - i] = tmp;
+        size_t directoryEnd = 0;
+        while (directoryEnd < this->count && this->items[directoryEnd]->isDirectory) {
+            ++directoryEnd;
+        }
+        for (size_t start = 0; start < directoryEnd / 2; ++start) {
+            FileEntry* tmp = this->items[start];
+            this->items[start] = this->items[directoryEnd - 1 - start];
+            this->items[directoryEnd - 1 - start] = tmp;
+        }
+        for (size_t start = 0, end = this->count - directoryEnd; start < end / 2; ++start) {
+            FileEntry* tmp = this->items[directoryEnd + start];
+            this->items[directoryEnd + start] = this->items[this->count - 1 - start];
+            this->items[this->count - 1 - start] = tmp;
         }
     }
 }
@@ -458,24 +544,24 @@ static void XDirFormatter_PrintHeader(const XDirFormatter* this, const wchar_t* 
     const wchar_t* cHeader = color ? L"\x1b[1;37m" : L"";
     const wchar_t* cReset  = color ? L"\x1b[0m" : L"";
 
-    wprintf(L"%lsVolume in drive %ls is %ls%ls (Serial: %04X-%04X, FS: %ls, Cluster: %u bytes)\n",
+    wprintf(L"%lsVolume at %ls is %ls%ls (Serial: %04X-%04X, FS: %ls, Cluster: %llu bytes)\n",
         cHeader,
         this->vol->rootPath,
         wcslen(this->vol->volumeLabel) ? this->vol->volumeLabel : L"NO_LABEL",
         cReset,
         HIWORD(this->vol->serialNumber), LOWORD(this->vol->serialNumber),
         this->vol->fileSystem,
-        this->vol->clusterSize
+        (unsigned long long)this->vol->clusterSize
     );
     wprintf(L"Directory of %ls%ls%ls\n\n", cHeader, searchDir, cReset);
 
     /* Column Headers */
     if (this->opts->longListing) {
         if (this->opts->showClusters) {
-            wprintf(L"Attrib    Date        Time        Clusters        Allocated             Size  Name\n");
+            wprintf(L"Attrib    Date        Time   Cluster eq.   On-disk allocation             Size  Name\n");
             wprintf(L"--------  ----------  --------  ----------  ---------------  ---------------  ------------------------\n");
         } else {
-            wprintf(L"Attrib    Date        Time              Allocated             Size  Name\n");
+            wprintf(L"Attrib    Date        Time        On-disk allocation             Size  Name\n");
             wprintf(L"--------  ----------  --------  -----------------  ---------------  ------------------------\n");
         }
     }
@@ -514,27 +600,27 @@ static void XDirFormatter_PrintRow(const XDirFormatter* this, const FileEntry* e
     if (this->opts->longListing) {
         if (this->opts->showClusters) {
             if (entry->isDirectory) {
-                wprintf(L"%-8ls  %02d-%02d-%04d  %02d:%02d:%02d          --               --  %15ls  %ls%ls%ls\n",
+                wprintf(L"%-9ls  %02d-%02d-%04d  %02d:%02d:%02d          --               --  %15ls  %ls%ls%ls\n",
                     attrStr,
                     entry->writeTimeLocal.wMonth, entry->writeTimeLocal.wDay, entry->writeTimeLocal.wYear,
                     entry->writeTimeLocal.wHour, entry->writeTimeLocal.wMinute, entry->writeTimeLocal.wSecond,
                     szStr, nameColor, entry->name, cReset);
             } else {
-                wprintf(L"%-8ls  %02d-%02d-%04d  %02d:%02d:%02d  %10u  %15ls  %15ls  %ls%ls%ls\n",
+                wprintf(L"%-9ls  %02d-%02d-%04d  %02d:%02d:%02d  %10llu  %15ls  %15ls  %ls%ls%ls\n",
                     attrStr,
                     entry->writeTimeLocal.wMonth, entry->writeTimeLocal.wDay, entry->writeTimeLocal.wYear,
                     entry->writeTimeLocal.wHour, entry->writeTimeLocal.wMinute, entry->writeTimeLocal.wSecond,
-                    entry->clusterCount, allocStr, szStr, nameColor, entry->name, cReset);
+                    (unsigned long long)entry->clusterCount, allocStr, szStr, nameColor, entry->name, cReset);
             }
         } else {
             if (entry->isDirectory) {
-                wprintf(L"%-8ls  %02d-%02d-%04d  %02d:%02d:%02d                 --  %15ls  %ls%ls%ls\n",
+                wprintf(L"%-9ls  %02d-%02d-%04d  %02d:%02d:%02d                 --  %15ls  %ls%ls%ls\n",
                     attrStr,
                     entry->writeTimeLocal.wMonth, entry->writeTimeLocal.wDay, entry->writeTimeLocal.wYear,
                     entry->writeTimeLocal.wHour, entry->writeTimeLocal.wMinute, entry->writeTimeLocal.wSecond,
                     szStr, nameColor, entry->name, cReset);
             } else {
-                wprintf(L"%-8ls  %02d-%02d-%04d  %02d:%02d:%02d  %17ls  %15ls  %ls%ls%ls\n",
+                wprintf(L"%-9ls  %02d-%02d-%04d  %02d:%02d:%02d  %17ls  %15ls  %ls%ls%ls\n",
                     attrStr,
                     entry->writeTimeLocal.wMonth, entry->writeTimeLocal.wDay, entry->writeTimeLocal.wYear,
                     entry->writeTimeLocal.wHour, entry->writeTimeLocal.wMinute, entry->writeTimeLocal.wSecond,
@@ -554,14 +640,16 @@ static void XDirFormatter_PrintSummary(const XDirFormatter* this, size_t fileCou
     FileEntry_FormatSize(totalAllocated, this->opts->humanReadable, allocStr, 32);
     FileEntry_FormatSize(this->vol->freeBytes, this->opts->humanReadable, freeStr, 32);
 
-    int64_t slack = (int64_t)totalAllocated - (int64_t)totalBytes;
-    if (slack < 0) slack = 0;
-    wchar_t slackStr[32];
-    FileEntry_FormatSize((uint64_t)slack, this->opts->humanReadable, slackStr, 32);
+    bool allocationExceedsSize = totalAllocated >= totalBytes;
+    uint64_t allocationDelta = allocationExceedsSize
+        ? totalAllocated - totalBytes
+        : totalBytes - totalAllocated;
+    wchar_t deltaStr[32];
+    FileEntry_FormatSize(allocationDelta, this->opts->humanReadable, deltaStr, 32);
 
     wprintf(L"----------------------------------------------------------------------------------------\n");
-    wprintf(L" Total Files : %-8zu  Payload: %ls (Allocated: %ls, Slack: %ls)\n",
-        fileCount, bytesStr, allocStr, slackStr);
+    wprintf(L" Total Files : %-8zu  Payload: %ls (On-disk allocation: %ls, Allocation delta: %ls%ls)\n",
+        fileCount, bytesStr, allocStr, allocationExceedsSize ? L"+" : L"-", deltaStr);
     wprintf(L" Total Dirs  : %-8zu  Volume Free Space: %ls\n\n",
         dirCount, freeStr);
 }
@@ -589,42 +677,181 @@ typedef struct ScanEngine {
     const CliOptions* opts;
     const VolumeInfo* vol;
     XDirFormatter* formatter;
+    struct DirectoryIdentity* visited;
+    size_t visitedCount;
+    size_t visitedCapacity;
+    wchar_t** pendingPaths;
+    size_t pendingCount;
+    size_t pendingCapacity;
+    size_t pendingIndex;
 
     /* Methods */
-    void (*ProcessPath)(struct ScanEngine* this, const wchar_t* path);
+    bool (*ProcessPath)(struct ScanEngine* this, const wchar_t* path);
 } ScanEngine;
 
-static void ScanEngine_ProcessPath(ScanEngine* this, const wchar_t* path) {
+typedef struct DirectoryIdentity {
+    DWORD volumeSerial;
+    DWORD fileIndexHigh;
+    DWORD fileIndexLow;
+    wchar_t* fallbackPath;
+} DirectoryIdentity;
+
+static bool ScanEngine_QueuePath(ScanEngine* this, const wchar_t* path, DWORD* error) {
+    if (this->pendingCount == this->pendingCapacity) {
+        size_t newCapacity = this->pendingCapacity ? this->pendingCapacity * 2 : 32;
+        if (newCapacity < this->pendingCapacity || newCapacity > SIZE_MAX / sizeof(wchar_t*)) {
+            *error = ERROR_NOT_ENOUGH_MEMORY;
+            return false;
+        }
+        wchar_t** items = (wchar_t**)realloc(this->pendingPaths, newCapacity * sizeof(wchar_t*));
+        if (!items) {
+            *error = ERROR_NOT_ENOUGH_MEMORY;
+            return false;
+        }
+        this->pendingPaths = items;
+        this->pendingCapacity = newCapacity;
+    }
+    size_t length = wcslen(path);
+    wchar_t* copy = (wchar_t*)malloc((length + 1) * sizeof(wchar_t));
+    if (!copy) {
+        *error = ERROR_NOT_ENOUGH_MEMORY;
+        return false;
+    }
+    wcscpy_s(copy, length + 1, path);
+    this->pendingPaths[this->pendingCount++] = copy;
+    return true;
+}
+
+static bool ScanEngine_MarkVisited(ScanEngine* this, const wchar_t* path,
+                                   bool* alreadyVisited, DWORD* error) {
+    *alreadyVisited = false;
+    HANDLE directory = CreateFileW(path, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (directory == INVALID_HANDLE_VALUE) {
+        *error = GetLastError();
+        return false;
+    }
+
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(directory, &info)) {
+        *error = GetLastError();
+        CloseHandle(directory);
+        return false;
+    }
+    CloseHandle(directory);
+
+    for (size_t i = 0; i < this->visitedCount; ++i) {
+        const DirectoryIdentity* identity = &this->visited[i];
+        bool fileIdAvailable = info.nFileIndexHigh != 0 || info.nFileIndexLow != 0;
+        bool sameIdentity = fileIdAvailable
+            ? identity->fallbackPath == NULL &&
+                identity->volumeSerial == info.dwVolumeSerialNumber &&
+                identity->fileIndexHigh == info.nFileIndexHigh &&
+                identity->fileIndexLow == info.nFileIndexLow
+            : identity->fallbackPath != NULL && _wcsicmp(identity->fallbackPath, path) == 0;
+        if (sameIdentity) {
+            *alreadyVisited = true;
+            return true;
+        }
+    }
+
+    if (this->visitedCount == this->visitedCapacity) {
+        size_t newCapacity = this->visitedCapacity ? this->visitedCapacity * 2 : 32;
+        if (newCapacity < this->visitedCapacity ||
+            newCapacity > SIZE_MAX / sizeof(DirectoryIdentity)) {
+            *error = ERROR_NOT_ENOUGH_MEMORY;
+            return false;
+        }
+        DirectoryIdentity* newItems = (DirectoryIdentity*)realloc(
+            this->visited, newCapacity * sizeof(DirectoryIdentity));
+        if (!newItems) {
+            *error = ERROR_NOT_ENOUGH_MEMORY;
+            return false;
+        }
+        this->visited = (struct DirectoryIdentity*)newItems;
+        this->visitedCapacity = newCapacity;
+    }
+    DirectoryIdentity* identity = &((DirectoryIdentity*)this->visited)[this->visitedCount++];
+    identity->volumeSerial = info.dwVolumeSerialNumber;
+    identity->fileIndexHigh = info.nFileIndexHigh;
+    identity->fileIndexLow = info.nFileIndexLow;
+    identity->fallbackPath = NULL;
+    if (info.nFileIndexHigh == 0 && info.nFileIndexLow == 0) {
+        size_t pathLength = wcslen(path);
+        identity->fallbackPath = (wchar_t*)malloc((pathLength + 1) * sizeof(wchar_t));
+        if (!identity->fallbackPath) {
+            *error = ERROR_NOT_ENOUGH_MEMORY;
+            this->visitedCount--;
+            return false;
+        }
+        wcscpy_s(identity->fallbackPath, pathLength + 1, path);
+    }
+    return true;
+}
+
+static bool ScanEngine_ProcessDirectory(ScanEngine* this, const wchar_t* path) {
     wchar_t searchPattern[MAX_PATH_EXT];
     wchar_t resolvedDir[MAX_PATH_EXT];
 
-    if (!GetFullPathNameW(path, MAX_PATH_EXT, resolvedDir, NULL)) {
-        wprintf(L"xls: Cannot resolve path '%ls': %lu\n", path, GetLastError());
-        return;
+    DWORD resolvedLength = GetFullPathNameW(path, MAX_PATH_EXT, resolvedDir, NULL);
+    if (!resolvedLength || resolvedLength >= MAX_PATH_EXT) {
+        DWORD error = resolvedLength >= MAX_PATH_EXT ? ERROR_FILENAME_EXCED_RANGE : GetLastError();
+        fwprintf(stderr, L"xls: Cannot resolve path '%ls': %lu\n", path, error);
+        return false;
     }
 
     /* Strip trailing slashes */
     size_t len = wcslen(resolvedDir);
-    if (len > 3 && (resolvedDir[len - 1] == L'\\' || resolvedDir[len - 1] == L'/')) {
+    if (len > 1 && (resolvedDir[len - 1] == L'\\' || resolvedDir[len - 1] == L'/') &&
+        !(len == 3 && resolvedDir[1] == L':')) {
         resolvedDir[len - 1] = L'\0';
     }
 
-    swprintf_s(searchPattern, MAX_PATH_EXT, L"%ls\\*", resolvedDir);
+    size_t resolvedDirLength = wcslen(resolvedDir);
+    if (resolvedDirLength + 3 >= MAX_PATH_EXT) {
+        fwprintf(stderr, L"xls: Path is too long: '%ls'.\n", resolvedDir);
+        return false;
+    }
+    swprintf_s(searchPattern, MAX_PATH_EXT, L"%ls%ls*", resolvedDir,
+        (resolvedDir[resolvedDirLength - 1] == L'\\' || resolvedDir[resolvedDirLength - 1] == L'/')
+            ? L"" : L"\\");
+
+    if (this->opts->recursive) {
+        bool alreadyVisited;
+        DWORD identityError;
+        if (!ScanEngine_MarkVisited(this, resolvedDir, &alreadyVisited, &identityError)) {
+            fwprintf(stderr, L"xls: Cannot identify directory '%ls': %lu\n", resolvedDir, identityError);
+            return false;
+        }
+        if (alreadyVisited) {
+            fwprintf(stderr, L"xls: Skipping already visited directory identity: '%ls'.\n", resolvedDir);
+            return true;
+        }
+    }
 
     WIN32_FIND_DATAW ffd;
     HANDLE hFind = FindFirstFileW(searchPattern, &ffd);
     if (hFind == INVALID_HANDLE_VALUE) {
-        wprintf(L"xls: Cannot access path '%ls': %lu\n", resolvedDir, GetLastError());
-        return;
+        fwprintf(stderr, L"xls: Cannot enumerate path '%ls': %lu\n", resolvedDir, GetLastError());
+        return false;
     }
 
     FileCollection* collection = FileCollection_Create();
     FileCollection* subdirs = FileCollection_Create();
+    if (!collection || !subdirs) {
+        fwprintf(stderr, L"xls: Out of memory while scanning '%ls'.\n", resolvedDir);
+        if (collection) FileCollection_Destroy(collection);
+        if (subdirs) FileCollection_Destroy(subdirs);
+        FindClose(hFind);
+        return false;
+    }
 
     size_t fileCount = 0;
     size_t dirCount = 0;
     uint64_t totalBytes = 0;
     uint64_t totalAllocated = 0;
+    bool success = true;
 
     do {
         /* Skip self and parent directory pointers */
@@ -638,31 +865,73 @@ static void ScanEngine_ProcessPath(ScanEngine* this, const wchar_t* path) {
             continue;
         }
 
-        FileEntry* entry = FileEntry_Create(&ffd, this->vol);
-        if (!entry) continue;
+        size_t nameLength = wcslen(ffd.cFileName);
+        size_t baseLength = wcslen(resolvedDir);
+        bool hasSeparator = resolvedDir[baseLength - 1] != L'\\' && resolvedDir[baseLength - 1] != L'/';
+        if (baseLength + (hasSeparator ? 1 : 0) + nameLength >= MAX_PATH_EXT) {
+            fwprintf(stderr, L"xls: Entry path is too long under '%ls'.\n", resolvedDir);
+            success = false;
+            continue;
+        }
+        wchar_t entryPath[MAX_PATH_EXT];
+        swprintf_s(entryPath, MAX_PATH_EXT, L"%ls%ls%ls", resolvedDir,
+            hasSeparator ? L"\\" : L"", ffd.cFileName);
+
+        FileEntry* entry = NULL;
+        DWORD entryError = ERROR_SUCCESS;
+        if (!FileEntry_Create(&ffd, this->vol, entryPath, &entry, &entryError)) {
+            fwprintf(stderr, L"xls: Cannot read allocation metadata for '%ls': %lu\n",
+                entryPath, entryError);
+            success = false;
+            continue;
+        }
         if (!collection->Add(collection, entry)) {
             FileEntry_Destroy(entry);
+            fwprintf(stderr, L"xls: Out of memory while collecting '%ls'.\n", entryPath);
+            success = false;
             continue;
         }
 
         if (entry->isDirectory) {
             dirCount++;
             if (this->opts->recursive) {
-                FileEntry* subEntry = FileEntry_Create(&ffd, this->vol);
-                if (subEntry) {
-                    if (!subdirs->Add(subdirs, subEntry)) {
-                        FileEntry_Destroy(subEntry);
+                if (ffd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                    fwprintf(stderr, L"xls: Not following reparse-point directory: '%ls'.\n", entryPath);
+                } else {
+                    FileEntry* subEntry = (FileEntry*)calloc(1, sizeof(FileEntry));
+                    if (!subEntry) {
+                        fwprintf(stderr, L"xls: Out of memory while queuing '%ls'.\n", entryPath);
+                        success = false;
+                    } else {
+                        wcsncpy_s(subEntry->name, MAX_PATH, ffd.cFileName, _TRUNCATE);
+                        subEntry->isDirectory = true;
+                        if (!subdirs->Add(subdirs, subEntry)) {
+                            FileEntry_Destroy(subEntry);
+                            fwprintf(stderr, L"xls: Out of memory while queuing '%ls'.\n", entryPath);
+                            success = false;
+                        }
                     }
                 }
             }
         } else {
-            fileCount++;
-            totalBytes += entry->size;
-            totalAllocated += entry->allocatedSize;
+            if (fileCount == SIZE_MAX || UINT64_MAX - totalBytes < entry->size ||
+                UINT64_MAX - totalAllocated < entry->allocatedSize) {
+                fwprintf(stderr, L"xls: File totals overflow while scanning '%ls'.\n", entryPath);
+                success = false;
+            } else {
+                fileCount++;
+                totalBytes += entry->size;
+                totalAllocated += entry->allocatedSize;
+            }
         }
 
     } while (FindNextFileW(hFind, &ffd));
+    DWORD enumerationError = GetLastError();
     FindClose(hFind);
+    if (enumerationError != ERROR_NO_MORE_FILES) {
+        fwprintf(stderr, L"xls: Enumeration failed under '%ls': %lu\n", resolvedDir, enumerationError);
+        success = false;
+    }
 
     /* Sort entries according to options */
     collection->Sort(collection, this->opts->sortBy, this->opts->reverseSort);
@@ -680,11 +949,40 @@ static void ScanEngine_ProcessPath(ScanEngine* this, const wchar_t* path) {
     if (this->opts->recursive) {
         for (size_t i = 0; i < subdirs->count; ++i) {
             wchar_t nextDir[MAX_PATH_EXT];
-            swprintf_s(nextDir, MAX_PATH_EXT, L"%ls\\%ls", resolvedDir, subdirs->items[i]->name);
-            this->ProcessPath(this, nextDir);
+            size_t rootLength = wcslen(resolvedDir);
+            size_t childLength = wcslen(subdirs->items[i]->name);
+            bool hasSeparator = resolvedDir[rootLength - 1] != L'\\' && resolvedDir[rootLength - 1] != L'/';
+            if (rootLength + (hasSeparator ? 1 : 0) + childLength >= MAX_PATH_EXT) {
+                fwprintf(stderr, L"xls: Child path is too long under '%ls'.\n", resolvedDir);
+                success = false;
+                continue;
+            }
+            swprintf_s(nextDir, MAX_PATH_EXT, L"%ls%ls%ls", resolvedDir,
+                hasSeparator ? L"\\" : L"", subdirs->items[i]->name);
+            DWORD queueError = ERROR_SUCCESS;
+            if (!ScanEngine_QueuePath(this, nextDir, &queueError)) {
+                fwprintf(stderr, L"xls: Cannot queue child directory '%ls': %lu\n", nextDir, queueError);
+                success = false;
+            }
         }
     }
     FileCollection_Destroy(subdirs);
+    return success;
+}
+
+static bool ScanEngine_ProcessPath(ScanEngine* this, const wchar_t* path) {
+    DWORD error = ERROR_SUCCESS;
+    if (!ScanEngine_QueuePath(this, path, &error)) {
+        fwprintf(stderr, L"xls: Cannot queue root directory '%ls': %lu\n", path, error);
+        return false;
+    }
+
+    bool success = true;
+    while (this->pendingIndex < this->pendingCount) {
+        wchar_t* next = this->pendingPaths[this->pendingIndex++];
+        if (!ScanEngine_ProcessDirectory(this, next)) success = false;
+    }
+    return success;
 }
 
 ScanEngine* ScanEngine_Create(const CliOptions* opts, const VolumeInfo* vol, XDirFormatter* formatter) {
@@ -698,7 +996,14 @@ ScanEngine* ScanEngine_Create(const CliOptions* opts, const VolumeInfo* vol, XDi
 }
 
 void ScanEngine_Destroy(ScanEngine* this) {
-    if (this) free(this);
+    if (this) {
+        DirectoryIdentity* visited = (DirectoryIdentity*)this->visited;
+        for (size_t i = 0; i < this->visitedCount; ++i) free(visited[i].fallbackPath);
+        free(this->visited);
+        for (size_t i = 0; i < this->pendingCount; ++i) free(this->pendingPaths[i]);
+        free(this->pendingPaths);
+        free(this);
+    }
 }
 
 /* ========================================================================= */
@@ -712,7 +1017,7 @@ typedef struct Application {
     ScanEngine* engine;
 
     /* Method */
-    int (*Run)(struct Application* this, int argc, char** argv);
+    int (*Run)(struct Application* this, int argc, wchar_t** argv);
 } Application;
 
 static bool SetupAnsiConsole(DWORD* outOrigMode) {
@@ -721,7 +1026,7 @@ static bool SetupAnsiConsole(DWORD* outOrigMode) {
     DWORD dwMode = 0;
     if (!GetConsoleMode(hOut, &dwMode)) return false; /* not a console (redirected) */
     if (outOrigMode) *outOrigMode = dwMode;
-    SetConsoleMode(hOut, dwMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    if (!SetConsoleMode(hOut, dwMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) return false;
     return true;
 }
 
@@ -733,7 +1038,7 @@ static void RestoreAnsiConsole(bool wasConsole, DWORD origMode) {
     }
 }
 
-static int Application_Run(Application* this, int argc, char** argv) {
+static int Application_Run(Application* this, int argc, wchar_t** argv) {
     if (!this->options->Parse(this->options, argc, argv)) {
         return EXIT_FAILURE;
     }
@@ -743,29 +1048,42 @@ static int Application_Run(Application* this, int argc, char** argv) {
         return EXIT_SUCCESS;
     }
 
+    if (!this->volume->Query(this->volume, this->options->targetPath)) {
+        DWORD error = GetLastError();
+        fwprintf(stderr, L"xls: Cannot query volume information for '%ls': %lu\n",
+            this->options->targetPath, error);
+        return EXIT_FAILURE;
+    }
+
     DWORD origMode = 0;
     bool isConsole = false;
     if (!this->options->noColor) {
         isConsole = SetupAnsiConsole(&origMode);
-        if (!isConsole) {
-            /* Redirected to a file/pipe: suppress color so no ANSI leaks */
-            this->options->noColor = true;
-        }
-    }
-
-    if (!this->volume->Query(this->volume, this->options->targetPath)) {
-        fprintf(stderr, "xls: Failed to query volume characteristics.\n");
-        return EXIT_FAILURE;
+        if (!isConsole) this->options->noColor = true;
     }
 
     this->formatter = XDirFormatter_Create(this->options, this->volume);
+    if (!this->formatter) {
+        fwprintf(stderr, L"xls: Out of memory creating formatter.\n");
+        RestoreAnsiConsole(isConsole, origMode);
+        return EXIT_FAILURE;
+    }
     this->engine = ScanEngine_Create(this->options, this->volume, this->formatter);
+    if (!this->engine) {
+        fwprintf(stderr, L"xls: Out of memory creating scan engine.\n");
+        RestoreAnsiConsole(isConsole, origMode);
+        return EXIT_FAILURE;
+    }
 
-    this->engine->ProcessPath(this->engine, this->options->targetPath);
+    bool scanSucceeded = this->engine->ProcessPath(this->engine, this->options->targetPath);
 
     RestoreAnsiConsole(isConsole, origMode);
 
-    return EXIT_SUCCESS;
+    if (ferror(stdout)) {
+        fwprintf(stderr, L"xls: Failed writing listing to standard output.\n");
+        scanSucceeded = false;
+    }
+    return scanSucceeded ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 Application* Application_Create(void) {
@@ -774,6 +1092,12 @@ Application* Application_Create(void) {
     app->options = CliOptions_Create();
     app->volume = VolumeInfo_Create();
     app->Run = Application_Run;
+    if (!app->options || !app->volume) {
+        if (app->options) CliOptions_Destroy(app->options);
+        if (app->volume) VolumeInfo_Destroy(app->volume);
+        free(app);
+        return NULL;
+    }
     return app;
 }
 
@@ -790,10 +1114,15 @@ void Application_Destroy(Application* this) {
 /* 8. ENTRY POINT                                                            */
 /* ========================================================================= */
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
+    if (_setmode(_fileno(stdout), _O_U8TEXT) == -1 ||
+        _setmode(_fileno(stderr), _O_U8TEXT) == -1) {
+        fwprintf(stderr, L"xls: Failed to configure UTF-8 console output.\n");
+        return EXIT_FAILURE;
+    }
     Application* app = Application_Create();
     if (!app) {
-        fprintf(stderr, "xls: Out of memory.\n");
+        fwprintf(stderr, L"xls: Out of memory.\n");
         return EXIT_FAILURE;
     }
 

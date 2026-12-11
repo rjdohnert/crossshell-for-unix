@@ -252,107 +252,26 @@ bool ExecuteVirtualSwitchQuery(const WmiTargetConfig& target, const std::wstring
         }
     }
 
-    IWbemServices* pRegSvc = NULL;
-    if (ConnectWmiServices(target, L"ROOT\\DEFAULT", securityConfig, wmiLocale, &pRegSvc)) {
-        IWbemClassObject* pRegClass = NULL;
-        HRESULT hr = pRegSvc->GetObject(_bstr_t(L"StdRegProv"), 0, NULL, &pRegClass, NULL);
-
-        if (SUCCEEDED(hr) && pRegClass != NULL) {
-            const unsigned long HKEY_CURRENT_USER_HIVE = 0x80000001;
-            const std::wstring lxssPath = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss";
-
-            std::vector<std::wstring> distroKeys;
-            std::wstring defaultDistroGuid = ReadRegistryStringValueWithHive(
-                pRegSvc,
-                pRegClass,
-                HKEY_CURRENT_USER_HIVE,
-                lxssPath,
-                L"DefaultDistribution"
-            );
-
-            int distroCount = 0;
-            if (EnumRegistrySubKeysWithHive(pRegSvc, pRegClass, HKEY_CURRENT_USER_HIVE, lxssPath, distroKeys)) {
-                for (const auto& key : distroKeys) {
-                    std::wstring subKey = lxssPath + L"\\" + key;
-                    std::wstring distroName = ReadRegistryStringValueWithHive(
-                        pRegSvc,
-                        pRegClass,
-                        HKEY_CURRENT_USER_HIVE,
-                        subKey,
-                        L"DistributionName"
-                    );
-
-                    if (distroName.empty()) {
-                        continue;
-                    }
-
-                    unsigned long version = 0;
-                    std::wstring value = L"Version Unknown";
-                    if (ReadRegistryDwordValueWithHive(pRegSvc, pRegClass, HKEY_CURRENT_USER_HIVE, subKey, L"Version", version)) {
-                        value = L"WSL" + std::to_wstring(version);
-                    }
-
-                    if (!defaultDistroGuid.empty() && _wcsicmp(defaultDistroGuid.c_str(), key.c_str()) == 0) {
-                        value += L" (Default)";
-                    }
-
-                    addRow(L"WSL Distro", distroName, value);
-                    ++distroCount;
-                }
-            }
-
-            if (distroCount == 0) {
-                std::vector<std::pair<std::wstring, std::wstring>> directDistros;
-                if (EnumerateWslDistrosFromRegistry(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss", directDistros) ||
-                    EnumerateWslDistrosFromRegistry(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss", directDistros)) {
-                    for (const auto& entry : directDistros) {
-                        addRow(L"WSL Distro", entry.first, entry.second);
-                        ++distroCount;
-                    }
-                    addDiagnostic(L"Detected WSL distributions via direct registry fallback.");
-                }
-            }
-
-            if (distroCount == 0) {
-                bool isLocalTarget = target.node.empty() || target.node == L"." || _wcsicmp(target.node.c_str(), L"localhost") == 0;
-                if (isLocalTarget && target.transport == TransportMode::DcomRpc) {
-                    std::wstring wslOutput;
-                    int wslExit = -1;
-                    std::wstring wslPath;
-                    if (ResolveSystemExecutablePath(L"wsl.exe", wslPath) &&
-                        RunCommandCapture(QuoteCommandLineArgument(wslPath) + L" -l -q", wslOutput, wslExit) && wslExit == 0) {
-                        std::vector<std::pair<std::wstring, std::wstring>> cliDistros;
-                        if (ParseWslListOutput(wslOutput, cliDistros, L"Detected via wsl.exe")) {
-                            for (const auto& entry : cliDistros) {
-                                addRow(L"WSL Distro", entry.first, entry.second);
-                                ++distroCount;
-                            }
-                            addDiagnostic(L"Detected WSL distributions via wsl.exe -l -q fallback.");
-                        }
-                    }
-                }
-            }
-
-            if (distroCount > 0) {
-                wslPlatformState = L"Enabled";
-                updatePlatformRow(L"Windows Subsystem for Linux", L"Enabled");
-                updatePlatformRow(L"WSL (Aggregated)", L"Enabled");
-            }
-
-            if (distroCount == 0) {
-                addRow(L"WSL Distro", L"Installed Distributions", L"None found (or different user profile context)");
-                addDiagnostic(L"No WSL distributions were discovered from registry or CLI fallback paths.");
-            }
-
-            pRegClass->Release();
-        } else {
-            addRow(L"WSL Distro", L"Installed Distributions", L"Unavailable (StdRegProv access failed)");
+    WslDetectionResult wslResult;
+    CollectWslDetectionResult(target, wmiLocale, securityConfig, wslResult);
+    if (wslResult.foundDistros) {
+        for (const auto& distro : wslResult.distros) {
+            addRow(L"WSL Distro", distro.first, distro.second);
         }
-
-        pRegSvc->Release();
+        wslPlatformState = L"Enabled";
+        updatePlatformRow(L"Windows Subsystem for Linux", L"Enabled");
+        updatePlatformRow(L"WSL (Aggregated)", L"Enabled");
     } else {
-        addRow(L"WSL Distro", L"Installed Distributions", L"Unavailable");
-        addDiagnostic(L"Root\\DEFAULT registry access was unavailable for WSL distro discovery.");
+        addRow(L"WSL Distro", L"Installed Distributions",
+            wslResult.isLocalTarget ? L"None found" : L"Unavailable for remote target");
+    }
+    for (const auto& diagnostic : wslResult.diagnostics) {
+        addDiagnostic(diagnostic);
+    }
+    if (g_outputOptions.verbose) {
+        for (const auto& error : wslResult.errors) {
+            addDiagnostic(error);
+        }
     }
 
     for (const auto& note : wslDiagnostics) {
@@ -372,6 +291,9 @@ bool ExecuteVirtualSwitchQuery(const WmiTargetConfig& target, const std::wstring
 }
 bool ExecuteWMISwitchStateQuery(const WmiTargetConfig& target, const std::wstring& sectionTitle, const std::wstring& wqlQuery, const std::vector<std::pair<std::wstring, std::wstring>>& switches, const std::wstring& wmiLocale, const WmiSecurityConfig& securityConfig) {
     g_lastNoData = false;
+    if (g_collectingStructuredPreset && g_outputOptions.format == OutputFormat::Csv) {
+        std::wcout << static_cast<wchar_t>(0x1e);
+    }
 
     IWbemServices* pSvc = NULL;
     if (!ConnectWmiServices(target, L"ROOT\\CIMV2", securityConfig, wmiLocale, &pSvc)) {
@@ -446,6 +368,10 @@ bool ExecuteGetDiskPreset(const WmiTargetConfig& target, const std::wstring& whe
     );
 }
 bool ExecuteWMIQuery(const WmiTargetConfig& target, const std::wstring& wqlQuery, const std::vector<std::wstring>& properties, bool autoByteFormat, const std::wstring& wmiLocale, const std::vector<std::wstring>& displayHeaders, const WmiSecurityConfig& securityConfig) {
+    g_lastNoData = false;
+    if (g_collectingStructuredPreset && g_outputOptions.format == OutputFormat::Csv) {
+        std::wcout << static_cast<wchar_t>(0x1e);
+    }
     if (target.transport == TransportMode::Ssh) {
         std::wstring out;
         std::wstring error;
@@ -484,8 +410,6 @@ bool ExecuteWMIQuery(const WmiTargetConfig& target, const std::wstring& wqlQuery
         if (!out.empty() && out.back() != L'\n') std::wcout << L"\n";
         return true;
     }
-
-    g_lastNoData = false;
 
     IWbemServices* pSvc = NULL;
     if (!ConnectWmiServices(target, target.wmiNamespace, securityConfig, wmiLocale, &pSvc)) {
@@ -1223,14 +1147,159 @@ bool ExecuteWmiSetProperty(const WmiTargetConfig& target, const std::wstring& ob
         return false;
     }
 
-    VARIANT vtVal;
-    VariantInit(&vtVal);
-    V_VT(&vtVal) = VT_BSTR;
-    V_BSTR(&vtVal) = SysAllocString(propValue.c_str());
-    if (V_BSTR(&vtVal) == NULL) {
+    CIMTYPE propertyType = 0;
+    VARIANT vtCurrent;
+    VariantInit(&vtCurrent);
+    hr = pInst->Get(propName.c_str(), 0, &vtCurrent, &propertyType, 0);
+    if (FAILED(hr)) {
+        VariantClear(&vtCurrent);
         pInst->Release();
         pSvc->Release();
-        std::wcerr << L"[!] Failed to allocate property value string." << std::endl;
+        std::wcerr << L"[!] Property not found for SET operation: " << propName << std::endl;
+        return false;
+    }
+    VariantClear(&vtCurrent);
+
+    VARIANT vtVal;
+    VariantInit(&vtVal);
+    const CIMTYPE baseType = static_cast<CIMTYPE>(propertyType & ~CIM_FLAG_ARRAY);
+    bool converted = false;
+    auto parseSigned = [](const std::wstring& text, long long minimum, long long maximum, long long& value) -> bool {
+        try {
+            size_t processed = 0;
+            const long long parsed = std::stoll(text, &processed, 10);
+            if (processed != text.size() || parsed < minimum || parsed > maximum) return false;
+            value = parsed;
+            return true;
+        } catch (...) {
+            return false;
+        }
+    };
+    auto parseUnsigned = [](const std::wstring& text, unsigned long long maximum, unsigned long long& value) -> bool {
+        if (text.empty() || text.front() == L'-') return false;
+        try {
+            size_t processed = 0;
+            const unsigned long long parsed = std::stoull(text, &processed, 10);
+            if (processed != text.size() || parsed > maximum) return false;
+            value = parsed;
+            return true;
+        } catch (...) {
+            return false;
+        }
+    };
+    try {
+        switch (baseType) {
+        case CIM_BOOLEAN: {
+            std::wstring lowered = propValue;
+            std::transform(lowered.begin(), lowered.end(), lowered.begin(), towlower);
+            if (lowered == L"true" || lowered == L"1") {
+                V_VT(&vtVal) = VT_BOOL;
+                V_BOOL(&vtVal) = VARIANT_TRUE;
+                converted = true;
+            } else if (lowered == L"false" || lowered == L"0") {
+                V_VT(&vtVal) = VT_BOOL;
+                V_BOOL(&vtVal) = VARIANT_FALSE;
+                converted = true;
+            }
+            break;
+        }
+        case CIM_SINT8: {
+            long long value = 0;
+            if (!parseSigned(propValue, (std::numeric_limits<CHAR>::min)(), (std::numeric_limits<CHAR>::max)(), value)) break;
+            V_VT(&vtVal) = VT_I1;
+            V_I1(&vtVal) = static_cast<CHAR>(value);
+            converted = true;
+            break;
+        }
+        case CIM_UINT8: {
+            unsigned long long value = 0;
+            if (!parseUnsigned(propValue, (std::numeric_limits<BYTE>::max)(), value)) break;
+            V_VT(&vtVal) = VT_UI1;
+            V_UI1(&vtVal) = static_cast<BYTE>(value);
+            converted = true;
+            break;
+        }
+        case CIM_SINT16: {
+            long long value = 0;
+            if (!parseSigned(propValue, (std::numeric_limits<SHORT>::min)(), (std::numeric_limits<SHORT>::max)(), value)) break;
+            V_VT(&vtVal) = VT_I2;
+            V_I2(&vtVal) = static_cast<SHORT>(value);
+            converted = true;
+            break;
+        }
+        case CIM_UINT16: {
+            unsigned long long value = 0;
+            if (!parseUnsigned(propValue, (std::numeric_limits<USHORT>::max)(), value)) break;
+            V_VT(&vtVal) = VT_UI2;
+            V_UI2(&vtVal) = static_cast<USHORT>(value);
+            converted = true;
+            break;
+        }
+        case CIM_SINT32: {
+            long long value = 0;
+            if (!parseSigned(propValue, (std::numeric_limits<LONG>::min)(), (std::numeric_limits<LONG>::max)(), value)) break;
+            V_VT(&vtVal) = VT_I4;
+            V_I4(&vtVal) = static_cast<LONG>(value);
+            converted = true;
+            break;
+        }
+        case CIM_UINT32: {
+            unsigned long long value = 0;
+            if (!parseUnsigned(propValue, (std::numeric_limits<ULONG>::max)(), value)) break;
+            V_VT(&vtVal) = VT_UI4;
+            V_UI4(&vtVal) = static_cast<ULONG>(value);
+            converted = true;
+            break;
+        }
+        case CIM_SINT64: {
+            long long value = 0;
+            if (!parseSigned(propValue, (std::numeric_limits<LONGLONG>::min)(), (std::numeric_limits<LONGLONG>::max)(), value)) break;
+            V_VT(&vtVal) = VT_I8;
+            V_I8(&vtVal) = static_cast<LONGLONG>(value);
+            converted = true;
+            break;
+        }
+        case CIM_UINT64: {
+            unsigned long long value = 0;
+            if (!parseUnsigned(propValue, (std::numeric_limits<ULONGLONG>::max)(), value)) break;
+            V_VT(&vtVal) = VT_UI8;
+            V_UI8(&vtVal) = static_cast<ULONGLONG>(value);
+            converted = true;
+            break;
+        }
+        case CIM_REAL32: {
+            size_t processed = 0;
+            const FLOAT value = std::stof(propValue, &processed);
+            if (processed != propValue.size() || !std::isfinite(value)) break;
+            V_VT(&vtVal) = VT_R4;
+            V_R4(&vtVal) = value;
+            converted = true;
+            break;
+        }
+        case CIM_REAL64: {
+            size_t processed = 0;
+            const DOUBLE value = std::stod(propValue, &processed);
+            if (processed != propValue.size() || !std::isfinite(value)) break;
+            V_VT(&vtVal) = VT_R8;
+            V_R8(&vtVal) = value;
+            converted = true;
+            break;
+        }
+        default:
+            V_VT(&vtVal) = VT_BSTR;
+            V_BSTR(&vtVal) = SysAllocString(propValue.c_str());
+            converted = V_BSTR(&vtVal) != NULL;
+            break;
+        }
+    } catch (...) {
+        converted = false;
+    }
+
+    if (!converted || (propertyType & CIM_FLAG_ARRAY) != 0) {
+        VariantClear(&vtVal);
+        pInst->Release();
+        pSvc->Release();
+        std::wcerr << L"[!] Failed to convert property value for " << propName << L"." << std::endl;
         return false;
     }
 

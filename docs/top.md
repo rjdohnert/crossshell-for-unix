@@ -24,3 +24,11 @@ Displays a live, continuously refreshed view of processes and system CPU, physic
 The `ACTIVITY` column is a sample-based indicator: `active` means the process used more than 0.5% CPU during the last sample; `idle` means it did not. It does not report the Windows scheduler's process state.
 
 The memory summary reports physical memory and Windows commit usage. Commit availability is not reported as free swap.
+
+## Windows Terminal note
+
+When running `top` in Windows Terminal, use a maximized terminal window.
+Windows Terminal/ConPTY can report or apply viewport widths differently while
+rendering fixed-width console output, and a non-maximized window can cause the
+header and process table to scroll or redraw incorrectly. Classic conhost and
+maximized Windows Terminal sessions are the supported display modes.

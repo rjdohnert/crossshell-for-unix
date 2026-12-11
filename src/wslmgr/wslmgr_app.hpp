@@ -1,3 +1,3 @@
 #pragma once
 
-int RunWslManager();
+int RunWslManagerCli(int argc, wchar_t* argv[]);

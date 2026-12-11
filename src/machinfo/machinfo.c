@@ -20,6 +20,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <lm.h>
 #include <tbs.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,11 +31,13 @@
 #pragma comment(lib, "tbs.lib")
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "netapi32.lib")
 #pragma comment(lib, "ws2_32.lib")
 
-#define MACHINFO_VERSION "1.4.0"
+#define MACHINFO_VERSION "1.5.0"
 #define MAX_BUFFER 512
 #define MAX_NICS 32
+#define EXIT_USAGE 2
 
 /* TBS result when a standard (non-elevated) user opens a TPM context */
 #ifndef TBS_E_ACCESS_DENIED
@@ -195,7 +198,9 @@ typedef struct SystemData {
     bool tpmPresent;
     wchar_t tpmVersion[32];
     wchar_t tpmStatus[MAX_BUFFER];
-    wchar_t tpmManufacturer[32];
+    bool memoryAvailable;
+    bool networkAvailable;
+    bool collectionFailed;
 
     /* Network */
     NicInfo nics[MAX_NICS];
@@ -230,6 +235,7 @@ typedef struct SystemCollector {
 /* Helper: Read string from Registry */
 static bool QueryRegString(HKEY root, LPCWSTR subKey, LPCWSTR valName, wchar_t* outBuf, DWORD bufSize) {
     HKEY hKey;
+    wcscpy_s(outBuf, bufSize, L"N/A");
     if (RegOpenKeyExW(root, subKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
         return false;
     }
@@ -242,48 +248,92 @@ static bool QueryRegString(HKEY root, LPCWSTR subKey, LPCWSTR valName, wchar_t* 
 
 static void Collector_CollectOsDetails(SystemCollector* this) {
     SystemData* d = this->data;
+    bool ok = true;
     DWORD sz = MAX_BUFFER;
-    GetComputerNameExW(ComputerNamePhysicalDnsHostname, d->hostName, &sz);
+    if (!GetComputerNameExW(ComputerNamePhysicalDnsHostname, d->hostName, &sz)) {
+        wcscpy_s(d->hostName, MAX_BUFFER, L"N/A");
+        fwprintf(stderr, L"Warning: unable to query the host name (error %lu).\n", GetLastError());
+        ok = false;
+    }
 
     const LPCWSTR cvKey = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
-    QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"ProductName", d->osName, MAX_BUFFER);
-    QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"DisplayVersion", d->osVersion, MAX_BUFFER);
-    QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"CurrentBuildNumber", d->osBuild, MAX_BUFFER);
+    if (!QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"ProductName", d->osName, MAX_BUFFER)) ok = false;
+    if (!QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"DisplayVersion", d->osVersion, MAX_BUFFER) &&
+        !QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"ReleaseId", d->osVersion, MAX_BUFFER)) {
+        ok = false;
+    }
+    if (!QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"CurrentBuildNumber", d->osBuild, MAX_BUFFER)) ok = false;
     QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"RegisteredOwner", d->registeredOwner, MAX_BUFFER);
     QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"RegisteredOrganization", d->registeredOrg, MAX_BUFFER);
     QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"ProductId", d->productId, MAX_BUFFER);
 
     wcscpy_s(d->osManufacturer, MAX_BUFFER, L"Microsoft Corporation");
-    wcscpy_s(d->osConfig, MAX_BUFFER, L"Standalone Workstation");
+    wchar_t installationType[MAX_BUFFER];
+    bool hasInstallationType =
+        QueryRegString(HKEY_LOCAL_MACHINE, cvKey, L"InstallationType", installationType, MAX_BUFFER);
+    const wchar_t* systemType = L"Unknown";
+    if (hasInstallationType) {
+        systemType = _wcsicmp(installationType, L"Server") == 0 ? L"Server" : L"Workstation";
+    } else {
+        ok = false;
+    }
+    LPWSTR joinName = NULL;
+    NETSETUP_JOIN_STATUS joinStatus = NetSetupUnknownStatus;
+    NET_API_STATUS joinResult = NetGetJoinInformation(NULL, &joinName, &joinStatus);
+    const wchar_t* joinType = L"Unknown";
+    if (joinResult == NERR_Success) {
+        joinType = joinStatus == NetSetupDomainName ? L"Member" : L"Standalone";
+    } else {
+        ok = false;
+        fwprintf(stderr, L"Warning: unable to determine domain-join state (error %lu).\n", joinResult);
+    }
+    swprintf_s(d->osConfig, MAX_BUFFER, L"%ls %ls", joinType, systemType);
+    if (joinName) NetApiBufferFree(joinName);
 
-    GetWindowsDirectoryW(d->windowsDir, MAX_BUFFER);
-    GetSystemDirectoryW(d->systemDir, MAX_BUFFER);
+    if (GetWindowsDirectoryW(d->windowsDir, MAX_BUFFER) == 0) {
+        wcscpy_s(d->windowsDir, MAX_BUFFER, L"N/A");
+        ok = false;
+    }
+    if (GetSystemDirectoryW(d->systemDir, MAX_BUFFER) == 0) {
+        wcscpy_s(d->systemDir, MAX_BUFFER, L"N/A");
+        ok = false;
+    }
 
     /* Boot Time Calculation */
     ULONGLONG uptimeMs = GetTickCount64();
-    time_t rawtime;
-    time(&rawtime);
-    time_t bootTimeSec = rawtime - (time_t)(uptimeMs / 1000);
+    time_t rawtime = time(NULL);
+    time_t bootTimeSec = rawtime == (time_t)-1 ? (time_t)-1 : rawtime - (time_t)(uptimeMs / 1000);
     struct tm bt;
-    localtime_s(&bt, &bootTimeSec);
-    wcsftime(d->bootTime, MAX_BUFFER, L"%m/%d/%Y, %I:%M:%S %p", &bt);
+    if (bootTimeSec == (time_t)-1 || localtime_s(&bt, &bootTimeSec) != 0 ||
+        wcsftime(d->bootTime, MAX_BUFFER, L"%m/%d/%Y, %I:%M:%S %p", &bt) == 0) {
+        wcscpy_s(d->bootTime, MAX_BUFFER, L"N/A");
+        ok = false;
+    }
 
     /* TimeZone */
     DYNAMIC_TIME_ZONE_INFORMATION dtzi;
     if (GetDynamicTimeZoneInformation(&dtzi) != TIME_ZONE_ID_INVALID) {
         wcscpy_s(d->timeZone, MAX_BUFFER, dtzi.StandardName);
+    } else {
+        wcscpy_s(d->timeZone, MAX_BUFFER, L"N/A");
+        ok = false;
+    }
+    if (!ok) {
+        d->collectionFailed = true;
+        fwprintf(stderr, L"Warning: one or more OS details could not be collected.\n");
     }
 }
 
 static void Collector_CollectHardwareDetails(SystemCollector* this) {
     SystemData* d = this->data;
+    bool ok = true;
     const LPCWSTR biosKey = L"HARDWARE\\DESCRIPTION\\System\\BIOS";
-    QueryRegString(HKEY_LOCAL_MACHINE, biosKey, L"SystemManufacturer", d->sysManufacturer, MAX_BUFFER);
-    QueryRegString(HKEY_LOCAL_MACHINE, biosKey, L"SystemProductName", d->sysModel, MAX_BUFFER);
-    QueryRegString(HKEY_LOCAL_MACHINE, biosKey, L"BIOSVersion", d->biosVersion, MAX_BUFFER);
+    if (!QueryRegString(HKEY_LOCAL_MACHINE, biosKey, L"SystemManufacturer", d->sysManufacturer, MAX_BUFFER)) ok = false;
+    if (!QueryRegString(HKEY_LOCAL_MACHINE, biosKey, L"SystemProductName", d->sysModel, MAX_BUFFER)) ok = false;
+    if (!QueryRegString(HKEY_LOCAL_MACHINE, biosKey, L"BIOSVersion", d->biosVersion, MAX_BUFFER)) ok = false;
 
     const LPCWSTR cpuKey = L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
-    QueryRegString(HKEY_LOCAL_MACHINE, cpuKey, L"ProcessorNameString", d->processor, MAX_BUFFER);
+    if (!QueryRegString(HKEY_LOCAL_MACHINE, cpuKey, L"ProcessorNameString", d->processor, MAX_BUFFER)) ok = false;
 
     SYSTEM_INFO si;
     GetNativeSystemInfo(&si);
@@ -301,6 +351,10 @@ static void Collector_CollectHardwareDetails(SystemCollector* this) {
             wcscpy_s(d->sysType, MAX_BUFFER, L"Unknown Architecture");
             break;
     }
+    if (!ok) {
+        d->collectionFailed = true;
+        fwprintf(stderr, L"Warning: one or more hardware details could not be collected.\n");
+    }
 }
 
 static void Collector_CollectMemoryDetails(SystemCollector* this) {
@@ -308,10 +362,14 @@ static void Collector_CollectMemoryDetails(SystemCollector* this) {
     MEMORYSTATUSEX ms;
     ms.dwLength = sizeof(ms);
     if (GlobalMemoryStatusEx(&ms)) {
+        d->memoryAvailable = true;
         d->totalPhysicalMemoryMB = ms.ullTotalPhys / (1024 * 1024);
         d->availPhysicalMemoryMB = ms.ullAvailPhys / (1024 * 1024);
         d->totalVirtualMemoryMB  = ms.ullTotalPageFile / (1024 * 1024);
         d->availVirtualMemoryMB  = ms.ullAvailPageFile / (1024 * 1024);
+    } else {
+        d->collectionFailed = true;
+        fwprintf(stderr, L"Warning: unable to collect memory details (error %lu).\n", GetLastError());
     }
 }
 
@@ -344,7 +402,7 @@ static void Collector_CollectTpmDetails(SystemCollector* this) {
         if (ctxRes == TBS_SUCCESS) {
             wcscpy_s(d->tpmStatus, MAX_BUFFER, L"Enabled, Active, and Ready for Operation");
             Tbsip_Context_Close(hContext);
-        } else if (ctxRes == TBS_E_ACCESS_DENIED) {
+        } else if (ctxRes == (TBS_RESULT)TBS_E_ACCESS_DENIED) {
             wcscpy_s(d->tpmStatus, MAX_BUFFER, L"Present and Enabled (Standard User Access)");
         } else {
             swprintf_s(d->tpmStatus, MAX_BUFFER, L"Present (Status Code: 0x%08X)", ctxRes);
@@ -367,7 +425,11 @@ static void Collector_CollectNetworkDetails(SystemCollector* this) {
     ULONG bufLen = 15000;
     PIP_ADAPTER_ADDRESSES pAddresses = (IP_ADAPTER_ADDRESSES*)malloc(bufLen);
 
-    if (!pAddresses) return;
+    if (!pAddresses) {
+        d->collectionFailed = true;
+        fwprintf(stderr, L"Warning: unable to allocate the network adapter buffer.\n");
+        return;
+    }
 
     DWORD flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
     ULONG ret = GetAdaptersAddresses(AF_UNSPEC, flags, NULL, pAddresses, &bufLen);
@@ -375,11 +437,16 @@ static void Collector_CollectNetworkDetails(SystemCollector* this) {
     if (ret == ERROR_BUFFER_OVERFLOW) {
         free(pAddresses);
         pAddresses = (IP_ADAPTER_ADDRESSES*)malloc(bufLen);
-        if (!pAddresses) return;
+        if (!pAddresses) {
+            d->collectionFailed = true;
+            fwprintf(stderr, L"Warning: unable to grow the network adapter buffer.\n");
+            return;
+        }
         ret = GetAdaptersAddresses(AF_UNSPEC, flags, NULL, pAddresses, &bufLen);
     }
 
     if (ret == NO_ERROR) {
+        d->networkAvailable = true;
         PIP_ADAPTER_ADDRESSES curr = pAddresses;
         size_t idx = 0;
         while (curr && idx < MAX_NICS) {
@@ -423,6 +490,9 @@ static void Collector_CollectNetworkDetails(SystemCollector* this) {
             curr = curr->Next;
         }
         d->nicCount = idx;
+    } else {
+        d->collectionFailed = true;
+        fwprintf(stderr, L"Warning: unable to enumerate network adapters (error %lu).\n", ret);
     }
     free(pAddresses);
 }
@@ -437,7 +507,11 @@ static void Collector_CollectAll(SystemCollector* this) {
 
 static void Collector_CollectTpmOnly(SystemCollector* this) {
     DWORD sz = MAX_BUFFER;
-    GetComputerNameExW(ComputerNamePhysicalDnsHostname, this->data->hostName, &sz);
+    if (!GetComputerNameExW(ComputerNamePhysicalDnsHostname, this->data->hostName, &sz)) {
+        wcscpy_s(this->data->hostName, MAX_BUFFER, L"N/A");
+        this->data->collectionFailed = true;
+        fwprintf(stderr, L"Warning: unable to query the host name (error %lu).\n", GetLastError());
+    }
     this->CollectTpmDetails(this);
 }
 
@@ -523,13 +597,17 @@ static void TableFormatter_RenderComplete(IOutputFormatter* this, const SystemDa
     this->vptr->RenderField(this, L"Time Zone", d->timeZone, 0);
 
     /* Memory Block */
-    swprintf_s(buf, MAX_BUFFER, L"%llu MB", d->totalPhysicalMemoryMB);
+    swprintf_s(buf, MAX_BUFFER, d->memoryAvailable ? L"%llu MB" : L"Unavailable",
+        d->totalPhysicalMemoryMB);
     this->vptr->RenderField(this, L"Total Physical Memory", buf, 0);
-    swprintf_s(buf, MAX_BUFFER, L"%llu MB", d->availPhysicalMemoryMB);
+    swprintf_s(buf, MAX_BUFFER, d->memoryAvailable ? L"%llu MB" : L"Unavailable",
+        d->availPhysicalMemoryMB);
     this->vptr->RenderField(this, L"Available Physical Memory", buf, 0);
-    swprintf_s(buf, MAX_BUFFER, L"%llu MB", d->totalVirtualMemoryMB);
+    swprintf_s(buf, MAX_BUFFER, d->memoryAvailable ? L"%llu MB" : L"Unavailable",
+        d->totalVirtualMemoryMB);
     this->vptr->RenderField(this, L"Virtual Memory: Max Size", buf, 0);
-    swprintf_s(buf, MAX_BUFFER, L"%llu MB", d->availVirtualMemoryMB);
+    swprintf_s(buf, MAX_BUFFER, d->memoryAvailable ? L"%llu MB" : L"Unavailable",
+        d->availVirtualMemoryMB);
     this->vptr->RenderField(this, L"Virtual Memory: Available", buf, 0);
 
     /* TPM Block */
@@ -538,7 +616,8 @@ static void TableFormatter_RenderComplete(IOutputFormatter* this, const SystemDa
     this->vptr->RenderField(this, L"TPM Status", d->tpmStatus, 0);
 
     /* Network Card(s) Block */
-    swprintf_s(buf, MAX_BUFFER, L"%zu NIC(s) Installed.", d->nicCount);
+    swprintf_s(buf, MAX_BUFFER, d->networkAvailable ? L"%zu NIC(s) Installed." : L"Unavailable",
+        d->nicCount);
     this->vptr->RenderField(this, L"Network Card(s)", buf, 0);
 
     for (size_t i = 0; i < d->nicCount; ++i) {
@@ -582,7 +661,7 @@ typedef struct JsonFormatter {
     IOutputFormatter base;
 } JsonFormatter;
 
-/* Escape a wide string for safe embedding in JSON/CSV double-quoted fields.
+/* Escape a wide string for safe embedding in a JSON double-quoted field.
    Writes into outBuf (always NUL-terminated). */
 static void EscapeJsonString(const wchar_t* in, wchar_t* outBuf, size_t outSize) {
     size_t o = 0;
@@ -615,6 +694,21 @@ static void EscapeJsonString(const wchar_t* in, wchar_t* outBuf, size_t outSize)
     outBuf[o] = L'\0';
 }
 
+static void EscapeCsvString(const wchar_t* in, wchar_t* outBuf, size_t outSize) {
+    size_t o = 0;
+    if (outSize == 0) return;
+    for (const wchar_t* p = in; *p && o + 1 < outSize; ++p) {
+        if (*p == L'"') {
+            if (o + 2 >= outSize) break;
+            outBuf[o++] = L'"';
+            outBuf[o++] = L'"';
+        } else {
+            outBuf[o++] = *p;
+        }
+    }
+    outBuf[o] = L'\0';
+}
+
 static void JsonFormatter_RenderComplete(IOutputFormatter* this, const SystemData* d, bool tpmOnly) {
     (void)this;
     wchar_t eHost[MAX_BUFFER * 2], eVer[64], eStat[MAX_BUFFER * 2];
@@ -641,17 +735,28 @@ static void JsonFormatter_RenderComplete(IOutputFormatter* this, const SystemDat
     }
 
     wchar_t eOsName[MAX_BUFFER * 2], eOsVer[MAX_BUFFER * 2], eOsBuild[MAX_BUFFER * 2];
-    wchar_t eOsMfr[MAX_BUFFER * 2], eSysMfr[MAX_BUFFER * 2], eSysModel[MAX_BUFFER * 2];
-    wchar_t eSysType[MAX_BUFFER * 2], eProc[MAX_BUFFER * 2], eBoot[MAX_BUFFER * 2];
+    wchar_t eOsMfr[MAX_BUFFER * 2], eOsConfig[MAX_BUFFER * 2], eOwner[MAX_BUFFER * 2];
+    wchar_t eOrg[MAX_BUFFER * 2], eProduct[MAX_BUFFER * 2], eWindowsDir[MAX_BUFFER * 2];
+    wchar_t eSystemDir[MAX_BUFFER * 2], eSysMfr[MAX_BUFFER * 2], eSysModel[MAX_BUFFER * 2];
+    wchar_t eSysType[MAX_BUFFER * 2], eProc[MAX_BUFFER * 2], eBios[MAX_BUFFER * 2];
+    wchar_t eBoot[MAX_BUFFER * 2], eTimeZone[MAX_BUFFER * 2];
     EscapeJsonString(d->osName, eOsName, MAX_BUFFER * 2);
     EscapeJsonString(d->osVersion, eOsVer, MAX_BUFFER * 2);
     EscapeJsonString(d->osBuild, eOsBuild, MAX_BUFFER * 2);
     EscapeJsonString(d->osManufacturer, eOsMfr, MAX_BUFFER * 2);
+    EscapeJsonString(d->osConfig, eOsConfig, MAX_BUFFER * 2);
+    EscapeJsonString(d->registeredOwner, eOwner, MAX_BUFFER * 2);
+    EscapeJsonString(d->registeredOrg, eOrg, MAX_BUFFER * 2);
+    EscapeJsonString(d->productId, eProduct, MAX_BUFFER * 2);
+    EscapeJsonString(d->windowsDir, eWindowsDir, MAX_BUFFER * 2);
+    EscapeJsonString(d->systemDir, eSystemDir, MAX_BUFFER * 2);
     EscapeJsonString(d->sysManufacturer, eSysMfr, MAX_BUFFER * 2);
     EscapeJsonString(d->sysModel, eSysModel, MAX_BUFFER * 2);
     EscapeJsonString(d->sysType, eSysType, MAX_BUFFER * 2);
     EscapeJsonString(d->processor, eProc, MAX_BUFFER * 2);
+    EscapeJsonString(d->biosVersion, eBios, MAX_BUFFER * 2);
     EscapeJsonString(d->bootTime, eBoot, MAX_BUFFER * 2);
+    EscapeJsonString(d->timeZone, eTimeZone, MAX_BUFFER * 2);
 
     wprintf(
         L"{\n"
@@ -660,32 +765,45 @@ static void JsonFormatter_RenderComplete(IOutputFormatter* this, const SystemDat
         L"    \"Name\": \"%ls\",\n"
         L"    \"Version\": \"%ls\",\n"
         L"    \"Build\": \"%ls\",\n"
-        L"    \"Manufacturer\": \"%ls\"\n"
+        L"    \"Manufacturer\": \"%ls\",\n"
+        L"    \"Configuration\": \"%ls\",\n"
+        L"    \"RegisteredOwner\": \"%ls\",\n"
+        L"    \"RegisteredOrganization\": \"%ls\",\n"
+        L"    \"ProductId\": \"%ls\",\n"
+        L"    \"WindowsDirectory\": \"%ls\",\n"
+        L"    \"SystemDirectory\": \"%ls\"\n"
         L"  },\n"
         L"  \"System\": {\n"
         L"    \"Manufacturer\": \"%ls\",\n"
         L"    \"Model\": \"%ls\",\n"
         L"    \"Architecture\": \"%ls\",\n"
         L"    \"Processor\": \"%ls\",\n"
-        L"    \"BootTime\": \"%ls\"\n"
+        L"    \"BiosVersion\": \"%ls\",\n"
+        L"    \"BootTime\": \"%ls\",\n"
+        L"    \"TimeZone\": \"%ls\"\n"
         L"  },\n"
         L"  \"TPM\": {\n"
         L"    \"Present\": %ls,\n"
         L"    \"Version\": \"%ls\",\n"
         L"    \"Status\": \"%ls\"\n"
         L"  },\n"
+        L"  \"MemoryAvailable\": %ls,\n"
         L"  \"Memory\": {\n"
         L"    \"TotalPhysicalMB\": %llu,\n"
         L"    \"AvailPhysicalMB\": %llu,\n"
         L"    \"TotalVirtualMB\": %llu,\n"
         L"    \"AvailVirtualMB\": %llu\n"
         L"  },\n"
+        L"  \"NetworkAvailable\": %ls,\n"
         L"  \"Network\": [\n",
-        eHost, eOsName, eOsVer, eOsBuild, eOsMfr,
-        eSysMfr, eSysModel, eSysType, eProc, eBoot,
+        eHost, eOsName, eOsVer, eOsBuild, eOsMfr, eOsConfig, eOwner, eOrg,
+        eProduct, eWindowsDir, eSystemDir,
+        eSysMfr, eSysModel, eSysType, eProc, eBios, eBoot, eTimeZone,
         d->tpmPresent ? L"true" : L"false", eVer, eStat,
+        d->memoryAvailable ? L"true" : L"false",
         d->totalPhysicalMemoryMB, d->availPhysicalMemoryMB,
-        d->totalVirtualMemoryMB, d->availVirtualMemoryMB
+        d->totalVirtualMemoryMB, d->availVirtualMemoryMB,
+        d->networkAvailable ? L"true" : L"false"
     );
 
     for (size_t i = 0; i < d->nicCount; ++i) {
@@ -741,9 +859,9 @@ typedef struct CsvFormatter {
 static void CsvFormatter_RenderComplete(IOutputFormatter* this, const SystemData* d, bool tpmOnly) {
     (void)this;
     wchar_t eHost[MAX_BUFFER * 2], eVer[64], eStat[MAX_BUFFER * 2];
-    EscapeJsonString(d->hostName, eHost, MAX_BUFFER * 2);
-    EscapeJsonString(d->tpmVersion, eVer, 64);
-    EscapeJsonString(d->tpmStatus, eStat, MAX_BUFFER * 2);
+    EscapeCsvString(d->hostName, eHost, MAX_BUFFER * 2);
+    EscapeCsvString(d->tpmVersion, eVer, 64);
+    EscapeCsvString(d->tpmStatus, eStat, MAX_BUFFER * 2);
 
     if (tpmOnly) {
         wprintf(L"\"HostName\",\"TPM_Present\",\"TPM_Version\",\"TPM_Status\"\n");
@@ -752,29 +870,61 @@ static void CsvFormatter_RenderComplete(IOutputFormatter* this, const SystemData
         return;
     }
 
-    wchar_t eOsName[MAX_BUFFER * 2], eOsVer[MAX_BUFFER * 2], eSysModel[MAX_BUFFER * 2], eProc[MAX_BUFFER * 2];
-    EscapeJsonString(d->osName, eOsName, MAX_BUFFER * 2);
-    EscapeJsonString(d->osVersion, eOsVer, MAX_BUFFER * 2);
-    EscapeJsonString(d->sysModel, eSysModel, MAX_BUFFER * 2);
-    EscapeJsonString(d->processor, eProc, MAX_BUFFER * 2);
+    wchar_t escaped[14][MAX_BUFFER * 2];
+    const wchar_t* values[14] = {
+        d->osName, d->osVersion, d->osBuild, d->osManufacturer, d->osConfig,
+        d->registeredOwner, d->registeredOrg, d->productId, d->windowsDir,
+        d->systemDir, d->sysManufacturer, d->sysModel, d->processor, d->biosVersion
+    };
+    for (size_t i = 0; i < 14; ++i) {
+        EscapeCsvString(values[i], escaped[i], MAX_BUFFER * 2);
+    }
+    wchar_t eSysType[MAX_BUFFER * 2], eBoot[MAX_BUFFER * 2], eTimeZone[MAX_BUFFER * 2];
+    EscapeCsvString(d->sysType, eSysType, MAX_BUFFER * 2);
+    EscapeCsvString(d->bootTime, eBoot, MAX_BUFFER * 2);
+    EscapeCsvString(d->timeZone, eTimeZone, MAX_BUFFER * 2);
 
-    wprintf(L"\"HostName\",\"OSName\",\"OSVersion\",\"SystemModel\",\"Processor\",\"TotalPhysMB\",\"TPM_Version\",\"TPM_Status\"\n");
-    wprintf(L"\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",%llu,\"%ls\",\"%ls\"\n",
-        eHost, eOsName, eOsVer, eSysModel, eProc,
-        d->totalPhysicalMemoryMB, eVer, eStat);
+    wprintf(
+        L"\"HostName\",\"OSName\",\"OSVersion\",\"OSBuild\",\"OSManufacturer\","
+        L"\"OSConfiguration\",\"RegisteredOwner\",\"RegisteredOrganization\",\"ProductId\","
+        L"\"WindowsDirectory\",\"SystemDirectory\",\"SystemManufacturer\",\"SystemModel\","
+        L"\"Architecture\",\"Processor\",\"BIOSVersion\",\"BootTime\",\"TimeZone\","
+        L"\"TotalPhysMB\",\"AvailPhysMB\",\"TotalVirtualMB\",\"AvailVirtualMB\","
+        L"\"MemoryAvailable\",\"TPM_Present\",\"TPM_Version\",\"TPM_Status\","
+        L"\"NetworkAvailable\",\"NIC\",\"MAC\",\"IPv4\",\"IPv6\",\"Up\",\"DHCP\"\n"
+    );
 
-    /* One row per NIC */
-    wprintf(L"\n\"NIC\",\"MAC\",\"IPv4\",\"IPv6\",\"Up\",\"DHCP\"\n");
-    for (size_t i = 0; i < d->nicCount; ++i) {
-        wchar_t eName[MAX_BUFFER * 2], eMac[64], eV4[128], eV6[128];
-        EscapeJsonString(d->nics[i].name, eName, MAX_BUFFER * 2);
-        EscapeJsonString(d->nics[i].macAddress, eMac, 64);
-        EscapeJsonString(d->nics[i].ipv4Address, eV4, 128);
-        EscapeJsonString(d->nics[i].ipv6Address, eV6, 128);
-        wprintf(L"\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\"\n",
-            eName, eMac, eV4, eV6,
-            d->nics[i].isUp ? L"true" : L"false",
-            d->nics[i].dhcpEnabled ? L"true" : L"false");
+    size_t rowCount = d->nicCount ? d->nicCount : 1;
+    for (size_t i = 0; i < rowCount; ++i) {
+        wchar_t eName[MAX_BUFFER * 2] = L"";
+        wchar_t eMac[64] = L"";
+        wchar_t eV4[128] = L"";
+        wchar_t eV6[128] = L"";
+        const wchar_t* isUp = L"";
+        const wchar_t* dhcp = L"";
+        if (d->nicCount) {
+            EscapeCsvString(d->nics[i].name, eName, MAX_BUFFER * 2);
+            EscapeCsvString(d->nics[i].macAddress, eMac, 64);
+            EscapeCsvString(d->nics[i].ipv4Address, eV4, 128);
+            EscapeCsvString(d->nics[i].ipv6Address, eV6, 128);
+            isUp = d->nics[i].isUp ? L"true" : L"false";
+            dhcp = d->nics[i].dhcpEnabled ? L"true" : L"false";
+        }
+        wprintf(
+            L"\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\","
+            L"\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\","
+            L"\"%llu\",\"%llu\",\"%llu\",\"%llu\",\"%ls\",\"%ls\",\"%ls\",\"%ls\","
+            L"\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\",\"%ls\"\n",
+            eHost, escaped[0], escaped[1], escaped[2], escaped[3], escaped[4],
+            escaped[5], escaped[6], escaped[7], escaped[8], escaped[9], escaped[10],
+            escaped[11], eSysType, escaped[12], escaped[13], eBoot, eTimeZone,
+            d->totalPhysicalMemoryMB, d->availPhysicalMemoryMB,
+            d->totalVirtualMemoryMB, d->availVirtualMemoryMB,
+            d->memoryAvailable ? L"true" : L"false",
+            d->tpmPresent ? L"true" : L"false", eVer, eStat,
+            d->networkAvailable ? L"true" : L"false",
+            eName, eMac, eV4, eV6, isUp, dhcp
+        );
     }
 }
 
@@ -817,8 +967,7 @@ static bool EnableVirtualTerminalProcessing(DWORD* outOrigMode) {
     DWORD dwMode = 0;
     if (!GetConsoleMode(hOut, &dwMode)) return false; /* not a console (redirected) */
     if (outOrigMode) *outOrigMode = dwMode;
-    SetConsoleMode(hOut, dwMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-    return true;
+    return SetConsoleMode(hOut, dwMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
 }
 
 static void RestoreConsoleMode(bool wasConsole, DWORD origMode) {
@@ -831,7 +980,7 @@ static void RestoreConsoleMode(bool wasConsole, DWORD origMode) {
 
 static int Application_Run(Application* this, int argc, char** argv) {
     if (!this->options->Parse(this->options, argc, argv)) {
-        return EXIT_FAILURE;
+        return EXIT_USAGE;
     }
 
     if (this->options->showHelp) {
@@ -888,16 +1037,30 @@ static int Application_Run(Application* this, int argc, char** argv) {
 
     RestoreConsoleMode(isConsole, origMode);
 
-    return EXIT_SUCCESS;
+    return this->model->collectionFailed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
+
+void Application_Destroy(Application* this);
 
 Application* Application_Create(void) {
     Application* app = (Application*)calloc(1, sizeof(Application));
     if (!app) return NULL;
 
     app->options = CliOptions_Create();
+    if (!app->options) {
+        Application_Destroy(app);
+        return NULL;
+    }
     app->model = SystemData_Create();
+    if (!app->model) {
+        Application_Destroy(app);
+        return NULL;
+    }
     app->collector = SystemCollector_Create(app->model);
+    if (!app->collector) {
+        Application_Destroy(app);
+        return NULL;
+    }
     app->Run = Application_Run;
 
     return app;

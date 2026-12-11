@@ -1,6 +1,5 @@
 @echo off
-setlocal EnableExtensions
-set SOURCE_FILES=yum.c command_line.c command_line_escaping.c winget_dispatch.c windows_update_query.c privilege_check.c windows_update_install.c package_install.c package_remove.c package_search.c package_info.c package_list.c package_upgrade.c repository_list.c repository_add.c repository_remove.c help.c rpm_dispatch.c package_clean.c
+setlocal EnableExtensions EnableDelayedExpansion
 set NO_INSTALL=0
 set CLEAN=0
 :parse
@@ -21,6 +20,28 @@ goto parse
 :configure
 pushd "%~dp0" || exit /b 1
 if "%CLEAN%"=="1" goto clean
+if not exist "build_sources.txt" (
+    echo Missing source manifest: build_sources.txt
+    set RESULT=1
+    goto done
+)
+set SOURCE_FILES=
+for /f "usebackq tokens=* delims=" %%F in ("build_sources.txt") do (
+    if not exist "%%F" (
+        echo Missing source module: %%F
+        set RESULT=1
+        goto done
+    )
+    set SOURCE_FILES=!SOURCE_FILES! %%F
+)
+for %%F in (*.c) do (
+    findstr /x /c:"%%~nxF" build_sources.txt >nul
+    if errorlevel 1 (
+        echo Source module is not listed in build_sources.txt: %%~nxF
+        set RESULT=1
+        goto done
+    )
+)
 where clang >nul 2>nul
 if not errorlevel 1 goto clang
 where cl.exe >nul 2>nul
@@ -45,5 +66,6 @@ goto done
 del /q *.obj *.o yum.exe *.pdb *.ilk 2>nul
 set RESULT=0
 :done
+if not defined RESULT set RESULT=1
 popd
 exit /b %RESULT%

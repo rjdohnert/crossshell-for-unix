@@ -3,6 +3,8 @@
 #include "rpm_metadata.hpp"
 #include "rpm.hpp"
 
+class PersistentWalJournal;
+
 class RpmDatabase {
 private:
     fs::path dbDir;
@@ -20,11 +22,11 @@ public:
 
     void load();
 
-    void save();
+    bool save(PersistentWalJournal* journal = nullptr);
 
     bool isInstalled(const std::string& name);
     RpmMetadata* find(const std::string& name);
     const std::map<std::string, RpmMetadata>& all() const;
-    void add(const RpmMetadata& pkg);
-    bool erase(const std::string& name);
+    bool add(const RpmMetadata& pkg, PersistentWalJournal* journal = nullptr);
+    bool erase(const std::string& name, PersistentWalJournal* journal = nullptr);
 };

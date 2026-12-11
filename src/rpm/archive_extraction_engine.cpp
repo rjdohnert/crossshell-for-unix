@@ -2,30 +2,119 @@
 #include "file_record.hpp"
 #include "persistent_wal_journal.hpp"
 
-fs::path ArchiveExtractionEngine::sanitizePath(const fs::path& root, const std::string& raw) {
-        std::string s = raw;
-        std::replace(s.begin(), s.end(), '/', '\\');
+namespace {
+bool captureTarOutput(const std::wstring& command, std::string& output) {
+    SECURITY_ATTRIBUTES security{};
+    security.nLength = sizeof(security);
+    security.bInheritHandle = TRUE;
+    HANDLE readPipe = NULL, writePipe = NULL;
+    if (!CreatePipe(&readPipe, &writePipe, &security, 0)) return false;
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
 
-        // Remove drive specifiers if any
-        if (s.size() >= 2 && s[1] == ':') {
-            s = s.substr(2);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdOutput = writePipe;
+    startup.hStdError = writePipe;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION process{};
+    std::vector<wchar_t> commandLine(command.begin(), command.end());
+    commandLine.push_back(L'\0');
+    BOOL started = CreateProcessW(NULL, commandLine.data(), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL,
+                                  &startup, &process);
+    CloseHandle(writePipe);
+    if (!started) {
+        CloseHandle(readPipe);
+        return false;
+    }
+
+    char buffer[4096];
+    bool withinLimit = true;
+    DWORD read = 0;
+    while (ReadFile(readPipe, buffer, sizeof(buffer), &read, NULL) && read > 0) {
+        if (output.size() + read <= 16 * 1024 * 1024) output.append(buffer, read);
+        else withinLimit = false;
+    }
+    CloseHandle(readPipe);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(process.hProcess, &exitCode);
+    CloseHandle(process.hProcess);
+    CloseHandle(process.hThread);
+    return withinLimit && exitCode == 0;
+}
+
+bool validateTarEntries(const fs::path& payload, const fs::path& root) {
+    std::wstring base = L"tar.exe -tf \"" + payload.wstring() + L"\"";
+    std::string namesOutput;
+    if (!captureTarOutput(base, namesOutput)) return false;
+    std::vector<std::string> names;
+    std::istringstream namesStream(namesOutput);
+    std::string name;
+    while (std::getline(namesStream, name)) {
+        if (!name.empty() && name.back() == '\r') name.pop_back();
+        if (name.empty()) continue;
+        fs::path checked;
+        if (!ArchiveExtractionEngine::sanitizePath(root, name, checked)) return false;
+        names.push_back(name);
+    }
+
+    std::string verboseOutput;
+    if (!captureTarOutput(L"tar.exe -tvf \"" + payload.wstring() + L"\"", verboseOutput)) return false;
+    std::istringstream verboseStream(verboseOutput);
+    std::vector<std::string> entries;
+    while (std::getline(verboseStream, name)) {
+        if (!name.empty() && name.back() == '\r') name.pop_back();
+        if (!name.empty()) entries.push_back(name);
+    }
+    if (entries.size() != names.size()) return false;
+    for (const auto& entry : entries) {
+        if (entry.empty() || (entry.front() != '-' && entry.front() != 'd')) return false;
+    }
+    return true;
+}
+}
+
+bool ArchiveExtractionEngine::sanitizePath(const fs::path& root, const std::string& raw, fs::path& target) {
+        if (raw.empty() || raw.find('\0') != std::string::npos) return false;
+        std::string normalizedSeparators = raw;
+        std::replace(normalizedSeparators.begin(), normalizedSeparators.end(), '/', '\\');
+        if (normalizedSeparators.front() == '\\' ||
+            (normalizedSeparators.size() >= 2 &&
+             std::isalpha(static_cast<unsigned char>(normalizedSeparators[0])) &&
+             normalizedSeparators[1] == ':')) {
+            return false;
         }
 
-        // Strip leading slashes and relative current directory prefix
-        while (!s.empty() && (s[0] == '\\' || s[0] == '/')) s = s.substr(1);
-        if (s.rfind(".\\", 0) == 0) s = s.substr(2);
-
-        // Disallow path traversal sequences
-        fs::path relPath;
-        std::istringstream iss(s);
-        std::string token;
-        while (std::getline(iss, token, '\\')) {
-            if (token.empty() || token == ".") continue;
-            if (token == "..") continue; // Prevent directory traversal
-            relPath /= token;
+        fs::path relative;
+        std::istringstream parts(normalizedSeparators);
+        std::string component;
+        while (std::getline(parts, component, '\\')) {
+            if (component.empty() || component == ".") continue;
+            if (component == ".." || component.find(':') != std::string::npos) return false;
+            relative /= fs::u8path(component);
+        }
+        if (relative.empty() || relative.is_absolute() || relative.has_root_name() || relative.has_root_directory()) {
+            return false;
         }
 
-        return root / relPath;
+        std::error_code ec;
+        fs::path canonicalRoot = fs::weakly_canonical(fs::absolute(root, ec), ec);
+        if (ec) return false;
+        fs::path candidate = fs::weakly_canonical(canonicalRoot / relative, ec);
+        if (ec) return false;
+
+        auto rootPart = canonicalRoot.begin();
+        auto candidatePart = candidate.begin();
+        for (; rootPart != canonicalRoot.end(); ++rootPart, ++candidatePart) {
+            if (candidatePart == candidate.end() ||
+                _wcsicmp(rootPart->c_str(), candidatePart->c_str()) != 0) {
+                return false;
+            }
+        }
+        if (candidatePart == candidate.end()) return false;
+        target = candidate;
+        return true;
     }
 
 bool ArchiveExtractionEngine::extract(const fs::path& rpmPath, std::streampos offset, const fs::path& root,
@@ -57,13 +146,19 @@ bool ArchiveExtractionEngine::extract(const fs::path& rpmPath, std::streampos of
         struct archive_entry* entry;
         while (archive_read_next_header(a, &entry) == ARCHIVE_OK) {
             std::string pathStr = archive_entry_pathname(entry);
-            fs::path targetPath = sanitizePath(root, pathStr);
+            fs::path targetPath;
+            if (!sanitizePath(root, pathStr, targetPath)) {
+                archive_read_free(a);
+                return false;
+            }
             size_t size = archive_entry_size(entry);
             mode_t mode = archive_entry_mode(entry);
 
             if (archive_entry_filetype(entry) == AE_IFDIR) {
-                std::error_code ec;
-                fs::create_directories(targetPath, ec);
+                if (!journal.ensureDirectory(targetPath)) {
+                    archive_read_free(a);
+                    return false;
+                }
             } else {
                 std::vector<char> fileData(size);
                 archive_read_data(a, fileData.data(), size);
@@ -135,12 +230,12 @@ bool ArchiveExtractionEngine::extract(const fs::path& rpmPath, std::streampos of
                 }
                 if (filename.empty()) continue;
 
-                fs::path dest = sanitizePath(root, filename);
+                fs::path dest;
+                if (!sanitizePath(root, filename, dest)) return false;
                 bool isDir = (mode & 0040000) != 0;
 
                 if (isDir) {
-                    std::error_code ec;
-                    fs::create_directories(dest, ec);
+                    if (!journal.ensureDirectory(dest)) return false;
                 } else {
                     if (ptr + filesize > end) return false;
                     std::vector<char> fileData(ptr, ptr + filesize);
@@ -174,10 +269,19 @@ bool ArchiveExtractionEngine::extract(const fs::path& rpmPath, std::streampos of
             std::ofstream out(tempPayload, std::ios::binary);
             if (!out.is_open()) return false;
             out.write(buffer.data(), buffer.size());
+            if (!out.good()) return false;
         }
 
         std::error_code ec;
+        if (!validateTarEntries(tempPayload, root)) {
+            fs::remove(tempPayload, ec);
+            return false;
+        }
         fs::create_directories(tempExtract, ec);
+        if (ec) {
+            fs::remove(tempPayload, ec);
+            return false;
+        }
 
         std::wstring tarCmd = L"tar.exe -xf \"" + tempPayload.wstring() + L"\" -C \"" + tempExtract.wstring() + L"\"";
         STARTUPINFOW si{};
@@ -200,10 +304,19 @@ bool ArchiveExtractionEngine::extract(const fs::path& rpmPath, std::streampos of
                 tarSuccess = true;
                 for (const auto& entry : fs::recursive_directory_iterator(tempExtract, ec)) {
                     fs::path rel = fs::relative(entry.path(), tempExtract, ec);
-                    fs::path dest = sanitizePath(root, rel.string());
+                    fs::path dest;
+                    if (!sanitizePath(root, rel.generic_string(), dest)) {
+                        fs::remove(tempPayload, ec);
+                        fs::remove_all(tempExtract, ec);
+                        return false;
+                    }
 
                     if (entry.is_directory(ec)) {
-                        fs::create_directories(dest, ec);
+                        if (!journal.ensureDirectory(dest)) {
+                            fs::remove(tempPayload, ec);
+                            fs::remove_all(tempExtract, ec);
+                            return false;
+                        }
                     } else if (entry.is_regular_file(ec)) {
                         std::ifstream in(entry.path(), std::ios::binary);
                         std::vector<char> fileData((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

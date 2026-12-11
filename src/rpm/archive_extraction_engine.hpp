@@ -5,10 +5,8 @@
 #include "rpm.hpp"
 
 class ArchiveExtractionEngine {
-private:
-    static fs::path sanitizePath(const fs::path& root, const std::string& raw);
-
 public:
+    static bool sanitizePath(const fs::path& root, const std::string& raw, fs::path& target);
     static bool extract(const fs::path& rpmPath, std::streampos offset, const fs::path& root,
                         PersistentWalJournal& journal, std::vector<FileRecord>& outFiles,
                         const std::vector<FileRecord>& headerFiles);

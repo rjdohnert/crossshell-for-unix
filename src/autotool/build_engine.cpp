@@ -40,6 +40,14 @@
 #include <atomic>
 #include <mutex>
 #include <filesystem>
+#include <algorithm>
+#include <charconv>
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
+#include <iomanip>
+#include <sstream>
+#include <system_error>
 
 namespace fs = std::filesystem;
 using std::string;
@@ -53,93 +61,186 @@ using std::mutex;
 
 namespace BuildModule {
 
-void run_native_build(const vector<string>& args) {
-    int jobs = thread::hardware_concurrency();
-    if (jobs <= 0) jobs = 4; // hardware_concurrency() may return 0
+static string object_file_name(const string& source) {
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (unsigned char ch : fs::path(source).generic_string()) {
+        hash ^= ch;
+        hash *= UINT64_C(1099511628211);
+    }
+
+    string stem = fs::path(source).stem().string();
+    for (char& ch : stem) {
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') ch = '_';
+    }
+    if (stem.empty()) stem = "source";
+
+    std::ostringstream suffix;
+    suffix << std::hex << std::setw(16) << std::setfill('0') << hash;
+    return stem + "_" + suffix.str() + OBJ_EXT;
+}
+
+static bool parse_job_count(const string& value, int& jobs) {
+    if (value.empty()) return false;
+    int parsed = 0;
+    const char* begin = value.data();
+    const char* end = begin + value.size();
+    auto result = std::from_chars(begin, end, parsed);
+    if (result.ec != std::errc{} || result.ptr != end || parsed < 1 || parsed > 256)
+        return false;
+    jobs = parsed;
+    return true;
+}
+
+int run_native_build(const vector<string>& args) {
+    unsigned int hardwareJobs = thread::hardware_concurrency();
+    int jobs = hardwareJobs == 0 ? 4 : static_cast<int>(std::min(hardwareJobs, 256u));
     bool verbose = false;
     bool clean = false;
 
     for (size_t i = 0; i < args.size(); ++i) {
-        string arg = args[i];
-        if (arg == "-h" || arg == "--help") { print_build_help(); return; }
+        const string& arg = args[i];
+        if (arg == "-h" || arg == "--help") { print_build_help(); return EXIT_SUCCESS; }
         else if (arg == "-v" || arg == "--verbose") verbose = true;
         else if (arg == "-c" || arg == "--clean") clean = true;
-        else if (arg.rfind("-j", 0) == 0) {
-            size_t eq = arg.find('=');
-            string numStr;
-            if (eq != string::npos) numStr = arg.substr(eq + 1);
-            else if (i + 1 < args.size()) numStr = args[++i];
-            if (!numStr.empty()) {
-                try {
-                    int parsed = std::stoi(numStr);
-                    if (parsed >= 1 && parsed <= 256) jobs = parsed;
-                    else { cerr << "build: warning: invalid job count '" << numStr << "', using default\n"; }
-                } catch (...) {
-                    cerr << "build: warning: invalid job count '" << numStr << "', using default\n";
-                }
+        else if (arg == "-j" || arg == "--jobs") {
+            if (i + 1 >= args.size()) {
+                cerr << "build: error: missing job count for " << arg << "\n";
+                return EXIT_FAILURE;
             }
+            if (!parse_job_count(args[++i], jobs)) {
+                cerr << "build: error: invalid job count '" << args[i] << "' (expected 1-256)\n";
+                return EXIT_FAILURE;
+            }
+        } else if (arg.rfind("--jobs=", 0) == 0) {
+            if (!parse_job_count(arg.substr(7), jobs)) {
+                cerr << "build: error: invalid job count '" << arg.substr(7)
+                     << "' (expected 1-256)\n";
+                return EXIT_FAILURE;
+            }
+        } else if (arg.rfind("-j", 0) == 0 && arg.size() > 2) {
+            string value = arg.substr(2);
+            if (value.front() == '=') value.erase(0, 1);
+            if (!parse_job_count(value, jobs)) {
+                cerr << "build: error: invalid job count '" << value
+                     << "' (expected 1-256)\n";
+                return EXIT_FAILURE;
+            }
+        } else {
+            cerr << "build: error: unrecognized option or argument '" << arg << "'\n";
+            return EXIT_FAILURE;
         }
     }
 
     CompilerType compiler = detect_compiler();
     if (compiler == CompilerType::UNKNOWN) {
         cerr << "build: error: no supported compiler detected.\n";
-        return;
+        return EXIT_FAILURE;
     }
 
     BuildTarget target;
-    for (const auto& entry : fs::directory_iterator(".")) {
-        if (entry.path().extension() == ".cpp" || entry.path().extension() == ".c") {
-            target.sources.push_back(entry.path().string());
+    std::error_code ec;
+    fs::directory_iterator entry(".", ec);
+    if (ec) {
+        cerr << "build: error: cannot scan source directory: " << ec.message() << "\n";
+        return EXIT_FAILURE;
+    }
+    const fs::directory_iterator end;
+    while (entry != end) {
+        bool isRegularFile = entry->is_regular_file(ec);
+        if (ec) {
+            cerr << "build: error: cannot inspect '" << entry->path().string()
+                 << "': " << ec.message() << "\n";
+            return EXIT_FAILURE;
+        }
+        const auto extension = entry->path().extension();
+        if (isRegularFile && (extension == ".cpp" || extension == ".c")) {
+            target.sources.push_back(entry->path().string());
+        }
+        entry.increment(ec);
+        if (ec) {
+            cerr << "build: error: source scan failed: " << ec.message() << "\n";
+            return EXIT_FAILURE;
         }
     }
+    std::sort(target.sources.begin(), target.sources.end());
 
     if (target.sources.empty()) {
-        cerr << "build: no source files (.cpp/.c) found in current directory.\n";
-        return;
+        cerr << "build: error: no source files (.cpp/.c) found in current directory.\n";
+        return EXIT_FAILURE;
     }
 
     if (clean) {
         cout << "build: Cleaning build output directory '" << target.output_dir << "'...\n";
-        std::error_code ec;
+        ec.clear();
         fs::remove_all(target.output_dir, ec);
         if (ec) {
-            cerr << "build: warning: could not clean '" << target.output_dir << "': " << ec.message() << "\n";
+            cerr << "build: error: could not clean '" << target.output_dir << "': " << ec.message() << "\n";
+            return EXIT_FAILURE;
         }
     }
 
-    {
-        std::error_code ec;
-        fs::create_directories(target.output_dir, ec);
-        if (ec) {
-            cerr << "build: error: cannot create output directory '" << target.output_dir << "': " << ec.message() << "\n";
-            return;
-        }
+    ec.clear();
+    fs::create_directories(target.output_dir, ec);
+    if (ec) {
+        cerr << "build: error: cannot create output directory '" << target.output_dir
+             << "': " << ec.message() << "\n";
+        return EXIT_FAILURE;
     }
+
     vector<string> objects;
     vector<pair<string, string>> tasks;
 
     for (const auto& src : target.sources) {
-        // Derive a unique object name from the full source path (not just the
-        // stem) so foo/a.cpp and bar/a.cpp do not collide.
-        string objName = fs::path(src).generic_string();
-        std::replace(objName.begin(), objName.end(), '/', '_');
-        std::replace(objName.begin(), objName.end(), '\\', '_');
-        std::replace(objName.begin(), objName.end(), ':', '_');
-        objName += OBJ_EXT;
-        string obj = (fs::path(target.output_dir) / objName).string();
+        string obj = (fs::path(target.output_dir) / object_file_name(src)).string();
         objects.push_back(obj);
-        std::error_code tec;
-        if (!fs::exists(obj, tec) || fs::last_write_time(src, tec) > fs::last_write_time(obj, tec)) {
+        ec.clear();
+        bool objectExists = fs::exists(obj, ec);
+        if (ec) {
+            cerr << "build: error: cannot inspect object '" << obj << "': " << ec.message() << "\n";
+            return EXIT_FAILURE;
+        }
+        if (!objectExists) {
+            tasks.push_back({src, obj});
+            continue;
+        }
+        auto sourceTime = fs::last_write_time(src, ec);
+        if (ec) {
+            cerr << "build: error: cannot read timestamp for '" << src << "': " << ec.message() << "\n";
+            return EXIT_FAILURE;
+        }
+        auto objectTime = fs::last_write_time(obj, ec);
+        if (ec) {
+            cerr << "build: error: cannot read timestamp for '" << obj << "': " << ec.message() << "\n";
+            return EXIT_FAILURE;
+        }
+        if (sourceTime > objectTime) {
             tasks.push_back({src, obj});
         }
     }
 
     string out_binary = (fs::path(target.output_dir) / (target.name + EXE_EXT)).string();
-    bool needs_link = !fs::exists(out_binary);
+    ec.clear();
+    bool binaryExists = fs::exists(out_binary, ec);
+    if (ec) {
+        cerr << "build: error: cannot inspect target '" << out_binary << "': " << ec.message() << "\n";
+        return EXIT_FAILURE;
+    }
+    bool needs_link = !binaryExists || !tasks.empty();
     if (!needs_link) {
         for (const auto& obj : objects) {
-            if (fs::exists(obj) && fs::exists(out_binary) && fs::last_write_time(obj) > fs::last_write_time(out_binary)) {
+            ec.clear();
+            auto objectTime = fs::last_write_time(obj, ec);
+            if (ec) {
+                cerr << "build: error: cannot read timestamp for '" << obj << "': " << ec.message() << "\n";
+                return EXIT_FAILURE;
+            }
+            auto binaryTime = fs::last_write_time(out_binary, ec);
+            if (ec) {
+                cerr << "build: error: cannot read timestamp for '" << out_binary
+                     << "': " << ec.message() << "\n";
+                return EXIT_FAILURE;
+            }
+            if (objectTime > binaryTime) {
                 needs_link = true;
                 break;
             }
@@ -148,7 +249,7 @@ void run_native_build(const vector<string>& args) {
 
     if (!needs_link && tasks.empty()) {
         cout << "build: Target is up to date.\n";
-        return;
+        return EXIT_SUCCESS;
     }
 
     string vcvars_bat = find_vcvars_bat_path();
@@ -156,13 +257,37 @@ void run_native_build(const vector<string>& args) {
 #if defined(PLATFORM_WINDOWS)
         string vcvars_error;
         if (!initialize_msvc_environment(vcvars_bat, vcvars_error)) {
-            cerr << "build: error: failed to initialize MSVC environment from " << vcvars_bat << ": " << vcvars_error << "\n";
-            return;
+            if (!find_compiler_path("clang++").empty()) {
+                cerr << "build: warning: MSVC environment initialization failed ("
+                     << vcvars_error << "); falling back to Clang++\n";
+                compiler = CompilerType::CLANG;
+            } else if (!find_compiler_path("g++").empty()) {
+                cerr << "build: warning: MSVC environment initialization failed ("
+                     << vcvars_error << "); falling back to GCC\n";
+                compiler = CompilerType::GCC;
+            } else {
+                cerr << "build: error: failed to initialize MSVC environment from "
+                     << vcvars_bat << ": " << vcvars_error << "\n";
+                return EXIT_FAILURE;
+            }
         }
 #endif
     }
 
-    cout << "build: Compiling " << tasks.size() << " file(s) using " << jobs << " worker thread(s)...\n";
+    string compiler_exe;
+    if (compiler == CompilerType::MSVC) compiler_exe = find_compiler_path("cl");
+    else if (compiler == CompilerType::CLANG) compiler_exe = find_compiler_path("clang++");
+    else if (compiler == CompilerType::GCC) compiler_exe = find_compiler_path("g++");
+    else if (compiler == CompilerType::XLC) compiler_exe = find_compiler_path("xlc++");
+    if (compiler_exe.empty()) {
+        cerr << "build: error: could not resolve the selected compiler executable.\n";
+        return EXIT_FAILURE;
+    }
+
+    const int workerCount = tasks.empty()
+        ? 0
+        : std::min(jobs, static_cast<int>(tasks.size()));
+    cout << "build: Compiling " << tasks.size() << " file(s) using " << workerCount << " worker thread(s)...\n";
     std::atomic<size_t> idx(0);
     std::atomic<bool> failed(false);
 
@@ -172,55 +297,68 @@ void run_native_build(const vector<string>& args) {
             if (i >= tasks.size() || failed.load()) break;
 
             const auto& [src, obj] = tasks[i];
-            string cmd;
+            vector<string> commandArgs;
             if (compiler == CompilerType::MSVC) {
-                cmd = "cl.exe /nologo /EHsc /O2 /c " + shell_quote(src) + " /Fo" + shell_quote(obj);
-            } else if (compiler == CompilerType::CLANG) {
-                cmd = "clang++ -O2 -c " + shell_quote(src) + " -o " + shell_quote(obj);
+                commandArgs = {"/nologo", "/EHsc", "/O2", "/c", src, "/Fo" + obj};
             } else {
-                cmd = "g++ -O2 -c " + shell_quote(src) + " -o " + shell_quote(obj);
+                commandArgs = {"-O2", "-c", src, "-o", obj};
             }
 
             {
                 lock_guard<mutex> lock(global_log_mutex);
                 cout << "  [" << (i + 1) << "/" << tasks.size() << "] " << src << "\n";
-                if (verbose) cout << "    " << cmd << "\n";
+                if (verbose) {
+                    cout << "    " << compiler_exe;
+                    for (const auto& arg : commandArgs) cout << " " << shell_quote(arg);
+                    cout << "\n";
+                }
             }
 
             string out;
-            if (run_cmd(cmd, out) != 0) {
+            if (run_cmd_argv(compiler_exe, commandArgs, out) != 0) {
                 lock_guard<mutex> lock(global_log_mutex);
-                cerr << "Compilation Error in " << src << ":\n" << out << "\n";
+                cerr << "Compilation Error in " << src << ":\n" << out;
+                if (out.empty()) cerr << "compiler process failed to start or returned no diagnostics\n";
+                if (!out.empty() && out.back() != '\n') cerr << "\n";
                 failed.store(true);
             }
         }
     };
 
     vector<thread> threads;
-    for (int j = 0; j < jobs; ++j) threads.emplace_back(worker);
+    try {
+        for (int j = 0; j < workerCount; ++j) threads.emplace_back(worker);
+    } catch (const std::system_error& error) {
+        cerr << "build: error: cannot start compilation worker: " << error.what() << "\n";
+        failed.store(true);
+    }
     for (auto& t : threads) t.join();
 
-    if (failed.load()) return;
+    if (failed.load()) return EXIT_FAILURE;
 
-    string link_cmd;
-    string object_args;
-    for (const auto& obj : objects) {
-        object_args += " " + shell_quote(obj);
-    }
+    vector<string> linkArgs;
     if (compiler == CompilerType::MSVC) {
-        link_cmd = "cl.exe /nologo /Fe" + shell_quote(out_binary) + object_args;
-    } else if (compiler == CompilerType::CLANG) {
-        link_cmd = "clang++ -o " + shell_quote(out_binary) + object_args;
+        linkArgs = {"/nologo", "/Fe" + out_binary};
     } else {
-        link_cmd = "g++ -o " + shell_quote(out_binary) + object_args;
+        linkArgs = {"-o", out_binary};
     }
+    linkArgs.insert(linkArgs.end(), objects.begin(), objects.end());
 
     cout << "build: Linking " << out_binary << "...\n";
+    if (verbose) {
+        cout << "    " << compiler_exe;
+        for (const auto& arg : linkArgs) cout << " " << shell_quote(arg);
+        cout << "\n";
+    }
     string link_out;
-    if (run_cmd(link_cmd, link_out) == 0) {
+    if (run_cmd_argv(compiler_exe, linkArgs, link_out) == 0) {
         cout << "build: Successfully built " << out_binary << "\n";
+        return EXIT_SUCCESS;
     } else {
-        cerr << "Linker Error:\n" << link_out << "\n";
+        cerr << "Linker Error:\n" << link_out;
+        if (link_out.empty()) cerr << "linker process failed to start or returned no diagnostics\n";
+        if (!link_out.empty() && link_out.back() != '\n') cerr << "\n";
+        return EXIT_FAILURE;
     }
 }
 

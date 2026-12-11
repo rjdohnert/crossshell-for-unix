@@ -32,8 +32,44 @@
  */
 
 #include "awk_app.hpp"
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    std::vector<std::string> utf8_args;
+    utf8_args.reserve(static_cast<size_t>(argc));
+    std::vector<char*> utf8_argv;
+    utf8_argv.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+        const std::string original(argv[i] ? argv[i] : "");
+        const int wide_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                                    original.data(), static_cast<int>(original.size()),
+                                                    nullptr, 0);
+        const UINT source_codepage = wide_length > 0 ? CP_UTF8 : CP_ACP;
+        std::vector<wchar_t> wide(static_cast<size_t>(MultiByteToWideChar(
+            source_codepage, 0, original.data(), static_cast<int>(original.size()), nullptr, 0)));
+        MultiByteToWideChar(source_codepage, 0, original.data(), static_cast<int>(original.size()),
+                            wide.data(), static_cast<int>(wide.size()));
+        const int utf8_length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                                                    nullptr, 0, nullptr, nullptr);
+        std::string converted(static_cast<size_t>(utf8_length), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), converted.data(),
+                            utf8_length, nullptr, nullptr);
+        utf8_args.push_back(std::move(converted));
+    }
+    for (std::string& arg : utf8_args) utf8_argv.push_back(arg.data());
+    AwkApplication app;
+    return app.Run(argc, utf8_argv.data());
+#else
     AwkApplication app;
     return app.Run(argc, argv);
+#endif
 }

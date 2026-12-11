@@ -1,0 +1,82 @@
+#ifndef XSH_POSIX_H
+#define XSH_POSIX_H
+
+#include "xsh_types.h"
+
+int PosixAlias(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixAutoload(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixBg(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixBind(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixBreak(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixBuiltin(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixCaller(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixCd(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixColon(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixCommand(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixCompgen(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixComplete(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixCompopt(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixCompound(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixContinue(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixCoproc(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixDeprecate(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixDirs(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixDiscipline(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixDisown(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixDoubleBracket(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixEcho(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixEnable(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixEnum(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixEval(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixExec(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixExit(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixExport(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixFalse(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixFc(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixFg(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixFloat(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixFunction(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixFunctions(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixGetopts(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixHash(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixHelp(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixHistory(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixInteger(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixJobs(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixKill(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixLet(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixLocal(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixLogout(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixMount(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixNameref(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixNamespace(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixPopd(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixPrint(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixPrintf(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixPushd(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixPwd(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixR(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixRead(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixReadArray(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixReadonly(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixReturn(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixSet(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixShift(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixShopt(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixSleep(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixSource(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixSuspend(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixTest(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixTime(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixTimes(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixTrap(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixTrue(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixType(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixTypeset(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixUlimit(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixUmask(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixUnalias(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixUnset(ShellContext *ctx, int argc, char **argv, const char *raw);
+int PosixWait(ShellContext *ctx, int argc, char **argv, const char *raw);
+
+#endif
