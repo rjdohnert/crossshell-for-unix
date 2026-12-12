@@ -3,3 +3,4 @@
 
 *.old.exe
 *.html
+test-posix-hardening.ps1
