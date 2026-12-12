@@ -48,34 +48,13 @@ xsh --posix /C "help typeset"
 
 ## Building and testing
 
-Build `xsh` with the default MSVC-compatible compiler and install the resulting
-executable into the repository's `bin` directory:
+Build `xsh`, run `clang-tidy` static analysis, and execute the built-in self-test:
 
 ```powershell
 .\src\CrossShell\build.ps1
+.\src\CrossShell\analyze.ps1
+.\bin\xsh.exe --self-test
 ```
-
-Run the build and all CMD, POSIX, and security hardening suites:
-
-```powershell
-.\src\CrossShell\test.ps1
-```
-
-The test gate also runs focused clang-tidy checks and a pseudo-console suite for
-interactive editing, history, completion, Ctrl+C, resize, Unicode, and quoted
-near-limit paths. A focused pipeline suite covers redirection ordering,
-descriptor duplication, `NUL`, `CON`, external/native pipelines, built-ins,
-functions, failures, and `PIPESTATUS`. Its deterministic parser stress corpus
-also covers malformed
-quotes, redirects, operators, nesting, Unicode, and near-limit input. Run the
-same corpus under AddressSanitizer with:
-
-```powershell
-.\src\CrossShell\test-stress.ps1 -Sanitize
-```
-
-Use `-SkipBuild` only when validating an already-built `bin\xsh.exe`; that
-skips static analysis but still runs every non-sanitized test suite.
 
 The shell implementation is split into linked modules:
 

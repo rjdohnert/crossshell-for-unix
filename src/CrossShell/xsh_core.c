@@ -259,13 +259,16 @@ void clearConsole(void) {
 
 
 bool readFileBytes(const char *path, BYTE **data, DWORD *size) {
-    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+    WCHAR widePath[MAX_PATH * 2];
+    if (!xshUtf8ToWide(path, widePath, (int)(sizeof(widePath) / sizeof(widePath[0]))))
+        return false;
+    HANDLE file = CreateFileW(widePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) return false;
     *size = GetFileSize(file, NULL);
     *data = malloc(*size ? *size : 1);
     DWORD read = 0;
-    BOOL result = ReadFile(file, *data, *size, &read, NULL);
+    BOOL result = *data ? ReadFile(file, *data, *size, &read, NULL) : FALSE;
     CloseHandle(file);
     *size = read;
     return result != 0;

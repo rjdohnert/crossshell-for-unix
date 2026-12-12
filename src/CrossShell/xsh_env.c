@@ -150,11 +150,35 @@ static PosixVar *findPosixVar(const ShellContext *ctx, const char *name) {
     return NULL;
 }
 
+static void normalizeWin32EnvName(char *name, size_t nameSize) {
+    static const char *const canonical[] = {
+        "PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT",
+        "TEMP", "TMP", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH"
+    };
+    for (size_t i = 0; i < sizeof(canonical) / sizeof(canonical[0]); i++) {
+        if (_stricmp(name, canonical[i]) == 0) {
+            snprintf(name, nameSize, "%s", canonical[i]);
+            return;
+        }
+    }
+}
+
+static bool isCaseInsensitiveWin32Var(const char *name) {
+    static const char *const canonical[] = {
+        "PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT",
+        "TEMP", "TMP", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH"
+    };
+    for (size_t i = 0; i < sizeof(canonical) / sizeof(canonical[0]); i++) {
+        if (_stricmp(name, canonical[i]) == 0) return true;
+    }
+    return false;
+}
+
 static bool hasExactWin32EnvName(const char *name) {
     LPCH env = GetEnvironmentStringsA();
     if (!env) return false;
     size_t len = strlen(name);
-    bool ignoreCase = (_stricmp(name, "PATH") == 0);
+    bool ignoreCase = isCaseInsensitiveWin32Var(name);
     bool found = false;
     for (LPCH item = env; *item; item += strlen(item) + 1) {
         bool match = ignoreCase
@@ -277,7 +301,7 @@ void xshSeedPosixVarsFromEnvironment(ShellContext *ctx) {
         if (nlen >= sizeof(name)) continue;
         memcpy(name, item, nlen);
         name[nlen] = '\0';
-        if (_stricmp(name, "PATH") == 0) strcpy_s(name, sizeof(name), "PATH");
+        normalizeWin32EnvName(name, sizeof(name));
         if (!findPosixVar(ctx, name)) {
             if (ctx->posixVarCount == ctx->posixVarCapacity) {
                 int nextCap = ctx->posixVarCapacity ? ctx->posixVarCapacity * 2 : 64;

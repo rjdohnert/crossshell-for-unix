@@ -35,11 +35,12 @@ jobs:
       - name: Install LLVM tools
         shell: pwsh
         run: choco install llvm -y --no-progress
-      - name: Build and analyze xsh
+      - name: Build, analyze, and self-test xsh
         shell: pwsh
         run: |
           .\src\CrossShell\build.ps1 -Compiler cl
           .\src\CrossShell\analyze.ps1
+          .\bin\xsh.exe --self-test
       - name: Build and verify release packages
         shell: pwsh
         run: .\release\verify.ps1

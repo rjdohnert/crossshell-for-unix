@@ -131,33 +131,34 @@ static void printStartupHeader(void) {
     puts("");
 }
 
-static const char *getCommandTailAfterArgument(int argumentIndex) {
-    if (argumentIndex < 0) return NULL;
+static bool getCommandTailAfterArgument(int argumentIndex, char *out, size_t outSize) {
+    if (out && outSize > 0) out[0] = '\0';
+    if (argumentIndex < 0 || !out || outSize == 0) return false;
 
-    const char *cursor = GetCommandLineA();
+    const WCHAR *cursor = GetCommandLineW();
     for (int index = 0; ; index++) {
-        while (*cursor == ' ' || *cursor == '\t') cursor++;
-        if (!*cursor) return NULL;
+        while (*cursor == L' ' || *cursor == L'\t') cursor++;
+        if (!*cursor) return false;
 
         bool quoted = false;
         while (*cursor) {
             size_t backslashes = 0;
-            while (*cursor == '\\') {
+            while (*cursor == L'\\') {
                 backslashes++;
                 cursor++;
             }
-            if (*cursor == '"') {
+            if (*cursor == L'"') {
                 if ((backslashes & 1u) == 0) quoted = !quoted;
                 cursor++;
                 continue;
             }
-            if (!quoted && (*cursor == ' ' || *cursor == '\t')) break;
+            if (!quoted && (*cursor == L' ' || *cursor == L'\t')) break;
             if (*cursor) cursor++;
         }
 
         if (index == argumentIndex) {
-            while (*cursor == ' ' || *cursor == '\t') cursor++;
-            return cursor;
+            while (*cursor == L' ' || *cursor == L'\t') cursor++;
+            return xshWideToUtf8(cursor, out, (int)outSize);
         }
     }
 }
@@ -349,12 +350,33 @@ static int FinishShellContext(ShellContext *ctx, int result) {
     return result;
 }
 
-int main(int argc, char **argv) {
+static int runXshMain(int argc, char **argv) {
     srand((unsigned)GetTickCount() ^ (unsigned)GetCurrentProcessId());
     ShellContext ctx;
     InitShellContext(&ctx);
     g_ConsoleShell = &ctx;
     SetConsoleCtrlHandler(ShellControlHandler, TRUE);
+    if (argc == 2 && _stricmp(argv[1], "--self-test") == 0) {
+        int testResult = xshRunSelfTest(&ctx);
+        return FinishShellContext(&ctx, testResult);
+    }
+    if (argc == 2 && (_stricmp(argv[1], "--help") == 0 ||
+                      _stricmp(argv[1], "-h") == 0 ||
+                      strcmp(argv[1], "/?") == 0)) {
+        printf("CrossShell %s - Dual CMD & POSIX command interpreter\n\n", CROSSSHELL_VERSION);
+        printf("Usage:\n");
+        printf("  xsh [--cmd | --posix] [options] [script [arguments ...]]\n");
+        printf("  xsh [--cmd | --posix] [options] /C \"command\"\n");
+        printf("  xsh [--cmd | --posix] [options] /K \"command\"\n");
+        printf("  xsh --version | --help | --self-test\n\n");
+        printf("Options:\n");
+        printf("  --cmd                         Select CMD/batch mode\n");
+        printf("  --posix                       Select POSIX/KSH mode\n");
+        printf("  --posix-env=preserve|windows  Child PATH conversion mode\n");
+        printf("  --terminal=auto|ansi|windows  Console VT processing mode\n");
+        printf("  /Q                            Suppress startup banner\n");
+        return FinishShellContext(&ctx, 0);
+    }
     if (argc == 2 && (_stricmp(argv[1], "--version") == 0 ||
                       _stricmp(argv[1], "-version") == 0 ||
                       _stricmp(argv[1], "/version") == 0)) {
@@ -379,11 +401,18 @@ int main(int argc, char **argv) {
     char resolvedScriptPath[MAX_PATH] = "";
     bool hasResolvedScriptPath = false;
     if (argc > firstArgument && _stricmp(argv[firstArgument], "/C") != 0 &&
-        _stricmp(argv[firstArgument], "/K") != 0 &&
-        GetFileAttributesA(argv[firstArgument]) != INVALID_FILE_ATTRIBUTES) {
-        char *filePart = NULL;
-        hasResolvedScriptPath = GetFullPathNameA(argv[firstArgument], sizeof(resolvedScriptPath),
-                                                resolvedScriptPath, &filePart) != 0;
+        _stricmp(argv[firstArgument], "/K") != 0) {
+        WCHAR wideArg[MAX_PATH * 2];
+        WCHAR wideResolved[MAX_PATH * 2];
+        if (xshUtf8ToWide(argv[firstArgument], wideArg,
+                           (int)(sizeof(wideArg) / sizeof(wideArg[0]))) &&
+            GetFileAttributesW(wideArg) != INVALID_FILE_ATTRIBUTES &&
+            GetFullPathNameW(wideArg,
+                             (DWORD)(sizeof(wideResolved) / sizeof(wideResolved[0])),
+                             wideResolved, NULL) != 0) {
+            hasResolvedScriptPath = xshWideToUtf8(wideResolved, resolvedScriptPath,
+                                                  sizeof(resolvedScriptPath));
+        }
     }
     SetShellMode(&ctx, requestedMode);
     bool quiet = false;
@@ -448,11 +477,10 @@ int main(int argc, char **argv) {
     }
     if (executeCommand) {
         char command[MAX_INPUT_BUFFER] = {0};
-        const char *commandTail = getCommandTailAfterArgument(commandOptionIndex);
         if (commandIndex + 1 == argc) {
             snprintf(command, sizeof(command), "%s", argv[commandIndex]);
-        } else if (commandTail) {
-            snprintf(command, sizeof(command), "%s", commandTail);
+        } else if (getCommandTailAfterArgument(commandOptionIndex, command, sizeof(command))) {
+            /* Command tail copied as UTF-8. */
         } else {
             for (int i = commandIndex; i < argc; i++) {
                 if (i > commandIndex) appendText(command, sizeof(command), " ");
@@ -481,7 +509,11 @@ int main(int argc, char **argv) {
     char **batchArguments = argc > firstArgument ? argv + firstArgument : NULL;
     if (!executeCommand && argc > firstArgument) {
         const char *scriptPath = hasResolvedScriptPath ? resolvedScriptPath : argv[firstArgument];
-        DWORD attributes = GetFileAttributesA(scriptPath);
+        WCHAR wideScript[MAX_PATH * 2];
+        DWORD attributes = xshUtf8ToWide(scriptPath, wideScript,
+                                         (int)(sizeof(wideScript) / sizeof(wideScript[0])))
+            ? GetFileAttributesW(wideScript)
+            : INVALID_FILE_ATTRIBUTES;
         bool posixScript = ctx.mode == SHELL_MODE_POSIX;
         const char *extension = strrchr(scriptPath, '.');
         if (!modeOverridden && extension &&
@@ -489,7 +521,7 @@ int main(int argc, char **argv) {
              _stricmp(extension, ".bash") == 0)) posixScript = true;
         if (!modeOverridden && !posixScript && fileExists(scriptPath)) {
             FILE *probe = NULL;
-            if (fopen_s(&probe, scriptPath, "r") == 0) {
+            if (openFileUtf8(&probe, scriptPath, "r") == 0 && probe) {
                 char shebang[128] = "";
                 if (fgets(shebang, sizeof(shebang), probe) &&
                     (strstr(shebang, "#!/bin/sh") || strstr(shebang, "#!/bin/bash") ||
@@ -547,4 +579,26 @@ int main(int argc, char **argv) {
     while (ctx.localDepth) CmdEndlocal(&ctx, 0, NULL, NULL);
     if (ctx.trapCommands[0][0]) ctx.ExecuteLine(&ctx, ctx.trapCommands[0]);
     return FinishShellContext(&ctx, ctx.lastExitCode);
+}
+
+int wmain(int argc, wchar_t **wargv) {
+    char **argv = calloc((size_t)(argc > 0 ? argc + 1 : 1), sizeof(char *));
+    if (!argv) return 1;
+    for (int i = 0; i < argc; i++) {
+        int needed = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, NULL, 0, NULL, NULL);
+        if (needed <= 0) needed = 1;
+        argv[i] = malloc((size_t)needed);
+        if (!argv[i]) {
+            for (int j = 0; j < i; j++) free(argv[j]);
+            free(argv);
+            return 1;
+        }
+        if (WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, argv[i], needed, NULL, NULL) <= 0) {
+            argv[i][0] = '\0';
+        }
+    }
+    int result = runXshMain(argc, argv);
+    for (int i = 0; i < argc; i++) free(argv[i]);
+    free(argv);
+    return result;
 }

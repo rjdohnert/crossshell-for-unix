@@ -355,6 +355,68 @@ bool xshReadInteractiveLine(ShellContext *ctx, char *line, size_t lineSize) {
                 }
             }
         }
+        if (wide == 18 && ctx->historyCount > 0) { /* Ctrl+R reverse-i-search */
+            char query[256] = "";
+            int qlen = 0;
+            int matchIdx = ctx->historyCount - 1;
+            for (;;) {
+                int found = -1;
+                if (qlen == 0) {
+                    found = matchIdx;
+                } else {
+                    for (int h = matchIdx; h >= 0; h--) {
+                        if (strstr(ctx->history[h], query)) {
+                            found = h;
+                            break;
+                        }
+                    }
+                }
+                char preview[MAX_INPUT_BUFFER];
+                snprintf(preview, sizeof(preview), "(reverse-i-search)`%s': %s",
+                         query, found >= 0 ? ctx->history[found] : "");
+                int oldLength = length;
+                strncpy_s(line, lineSize, preview, _TRUNCATE);
+                length = (int)strlen(line);
+                cursor = length;
+                redrawInteractiveInput(output, &inputStart, line, cursor, oldLength);
+                fflush(stdout);
+
+                wchar_t rch = _getwch();
+                if (rch == 27) { /* Esc: cancel */
+                    int prevLen = length;
+                    line[0] = '\0';
+                    length = cursor = 0;
+                    redrawInteractiveInput(output, &inputStart, line, cursor, prevLen);
+                    break;
+                }
+                if (rch == L'\r' || rch == 10) {
+                    int prevLen = length;
+                    if (found >= 0) {
+                        strncpy_s(line, lineSize, ctx->history[found], _TRUNCATE);
+                        length = cursor = (int)strlen(line);
+                    } else {
+                        line[0] = '\0';
+                        length = cursor = 0;
+                    }
+                    redrawInteractiveInput(output, &inputStart, line, cursor, prevLen);
+                    break;
+                }
+                if (rch == 18) { /* Ctrl+R again: older match */
+                    if (found > 0) matchIdx = found - 1;
+                    continue;
+                }
+                if (rch == L'\b') {
+                    if (qlen > 0) query[--qlen] = '\0';
+                    matchIdx = ctx->historyCount - 1;
+                    continue;
+                }
+                if (rch >= 32 && rch < 127 && qlen < (int)sizeof(query) - 1) {
+                    query[qlen++] = (char)rch;
+                    query[qlen] = '\0';
+                }
+            }
+            continue;
+        }
         if (wide == 16 || wide == 14) {
             if (ctx->historyCount > 0) {
                 int oldLength = length;
@@ -543,8 +605,16 @@ bool xshReadInteractiveLine(ShellContext *ctx, char *line, size_t lineSize) {
             } else if (code == 75 && cursor > 0) {
                 cursor -= previousUtf8CharacterLength(line, cursor);
                 redrawInteractiveInput(output, &inputStart, line, cursor, length);
+            } else if (code == 115 && cursor > 0) { /* Ctrl+Left: word back */
+                while (cursor > 0 && isspace((unsigned char)line[cursor - 1])) cursor--;
+                while (cursor > 0 && !isspace((unsigned char)line[cursor - 1])) cursor--;
+                redrawInteractiveInput(output, &inputStart, line, cursor, length);
             } else if (code == 77 && cursor < length) {
                 cursor += utf8CharacterLength(line + cursor, length - cursor);
+                redrawInteractiveInput(output, &inputStart, line, cursor, length);
+            } else if (code == 116 && cursor < length) { /* Ctrl+Right: word forward */
+                while (cursor < length && !isspace((unsigned char)line[cursor])) cursor++;
+                while (cursor < length && isspace((unsigned char)line[cursor])) cursor++;
                 redrawInteractiveInput(output, &inputStart, line, cursor, length);
             } else if (code == 71) {
                 cursor = 0;

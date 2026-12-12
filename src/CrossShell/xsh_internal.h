@@ -7,6 +7,9 @@
 #include "xsh_cmd.h"
 #include "xsh_posix.h"
 
+/* xsh_selftest.c */
+int xshRunSelfTest(ShellContext *ctx);
+
 /* xsh_core.c */
 bool windowsVersion(DWORD *major, DWORD *minor, DWORD *build);
 bool appendText(char *out, size_t outSize, const char *text);

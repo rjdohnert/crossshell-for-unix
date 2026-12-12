@@ -22,7 +22,8 @@ $Sources = @(
     (Join-Path $PSScriptRoot 'xsh_process.c'),
     (Join-Path $PSScriptRoot 'xsh_pipeline.c'),
     (Join-Path $PSScriptRoot 'xsh_terminal.c'),
-    (Join-Path $PSScriptRoot 'xsh_expansion.c')
+    (Join-Path $PSScriptRoot 'xsh_expansion.c'),
+    (Join-Path $PSScriptRoot 'xsh_selftest.c')
 )
 $Checks = @(
     'clang-analyzer-core.NullDereference',

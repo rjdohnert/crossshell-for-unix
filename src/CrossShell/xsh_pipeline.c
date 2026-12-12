@@ -62,6 +62,16 @@ static int invalidDescriptor(int descriptor) {
     return 1;
 }
 
+static void syncWin32StdHandle(int fd) {
+    if (fd < 0 || fd > 2) return;
+    intptr_t osf = _get_osfhandle(fd);
+    if (osf == -1) return;
+    SetHandleInformation((HANDLE)osf, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    DWORD stdId = fd == 0 ? STD_INPUT_HANDLE
+                          : (fd == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+    SetStdHandle(stdId, (HANDLE)osf);
+}
+
 typedef struct VirtualDeviceStream {
     HANDLE writePipe;
     bool randomBytes;
@@ -501,12 +511,14 @@ int xshRedirectAndExecute(ShellContext *ctx, char *line,
             }
             bool prevOpen = ctx->fdOpen[sourceDescriptor];
             ctx->fdOpen[sourceDescriptor] = true;
+            syncWin32StdHandle(sourceDescriptor);
             int result = callbacks->executeLine(ctx, redirectedLine);
             fflush(stdout);
             fflush(stderr);
             if (savedDescriptor >= 0) {
                 _dup2(savedDescriptor, sourceDescriptor);
                 _close(savedDescriptor);
+                syncWin32StdHandle(sourceDescriptor);
             } else if (sourceDescriptor > 2) {
                 _close(sourceDescriptor);
                 ctx->fdOpen[sourceDescriptor] = prevOpen;
@@ -543,6 +555,7 @@ int xshRedirectAndExecute(ShellContext *ctx, char *line,
     }
     bool prevStandardOpen = ctx->fdOpen[standard];
     ctx->fdOpen[standard] = true;
+    syncWin32StdHandle(standard);
     int result = callbacks->executeLine(ctx, redirectedLine);
     fflush(stdin);
     fflush(stdout);
@@ -550,6 +563,7 @@ int xshRedirectAndExecute(ShellContext *ctx, char *line,
     if (saved >= 0) {
         _dup2(saved, standard);
         _close(saved);
+        syncWin32StdHandle(standard);
     } else if (standard > 2) {
         _close(standard);
         ctx->fdOpen[standard] = prevStandardOpen;
@@ -642,7 +656,9 @@ int xshExecuteNativePipeline(ShellContext *ctx, char *firstStage,
     }
 
     char application[MAX_PATH];
-    if (!GetModuleFileNameA(NULL, application, sizeof(application))) return 1;
+    WCHAR wideApp[MAX_PATH * 2];
+    if (!GetModuleFileNameW(NULL, wideApp, (DWORD)(sizeof(wideApp) / sizeof(wideApp[0]))) ||
+        !xshWideToUtf8(wideApp, application, sizeof(application))) return 1;
     int processStages = finalInProcess ? stageCount - 1 : stageCount;
     int created = 0;
     for (int i = 0; i < processStages; i++) {
@@ -680,8 +696,8 @@ int xshExecuteNativePipeline(ShellContext *ctx, char *firstStage,
                                            snapshot, &processes[i]);
         free(envBlock);
         if (snapshot) CloseHandle(snapshot);
-        SetHandleInformation(childInput, HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(childOutput, HANDLE_FLAG_INHERIT, 0);
+        if (i > 0) SetHandleInformation(childInput, HANDLE_FLAG_INHERIT, 0);
+        if (i + 1 < stageCount) SetHandleInformation(childOutput, HANDLE_FLAG_INHERIT, 0);
         if (!ok) {
             if (!environmentReady)
                 fprintf(stderr, "xsh: unable to build POSIX pipeline environment\n");

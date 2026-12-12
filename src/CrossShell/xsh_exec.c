@@ -358,7 +358,30 @@ static int executeShebangIfPresent(ShellContext *ctx, const char *scriptPath,
     return spawnProcessArguments(resolvedInterpreter, spawnArgc, spawnArgv, 0);
 }
 
-int executePosixSingleCommand(ShellContext *ctx, char *line) {
+static int executePosixSingleCommandBody(ShellContext *ctx, char *line, char *expanded) {
+    char *trimmedLine = trim(line);
+    if ((trimmedLine[0] == '{' || trimmedLine[0] == '(') &&
+        strncmp(trimmedLine, "((", 2) != 0) {
+        char closing = trimmedLine[0] == '{' ? '}' : ')';
+        char *end = strrchr(trimmedLine, closing);
+        if (end && trim(end + 1)[0] == '\0') {
+            char inner[MAX_INPUT_BUFFER];
+            size_t len = (size_t)(end - (trimmedLine + 1));
+            if (len < sizeof(inner)) {
+                memcpy(inner, trimmedLine + 1, len);
+                inner[len] = '\0';
+                char *body = trim(inner);
+                if (closing == ')') {
+                    int result = executePosixSubshell(ctx, body);
+                    ctx->lastExitCode = result;
+                    return result;
+                }
+                int result = ctx->ExecuteLine(ctx, body);
+                ctx->lastExitCode = result;
+                return result;
+            }
+        }
+    }
     bool specialBuiltin =
         posixCommandStartsWith(line, "alias") ||
         posixCommandStartsWith(line, "unalias") ||
@@ -380,8 +403,7 @@ int executePosixSingleCommand(ShellContext *ctx, char *line) {
                 return command->execute(ctx, count, arguments, line);
         }
     }
-    char expanded[MAX_INPUT_BUFFER];
-    if (!expandPosixLine(ctx, trim(line), expanded, sizeof(expanded))) {
+    if (!expandPosixLine(ctx, trim(line), expanded, MAX_INPUT_BUFFER)) {
         return 2;
     }
     char xtrace[8] = "";
@@ -467,27 +489,54 @@ int executePosixSingleCommand(ShellContext *ctx, char *line) {
         ctx->lastExitCode = !valid || value == 0.0;
         return ctx->lastExitCode;
     }
-    char parse[MAX_INPUT_BUFFER];
-    snprintf(parse, sizeof(parse), "%s", expanded);
-    if (!splitPosixFieldsByIfs(parse)) return 2;
+    char *parse = malloc(MAX_INPUT_BUFFER);
+    char (*globStorage)[MAX_PATH] = malloc(sizeof(char[MAX_ARGS][MAX_PATH]));
+    if (!parse || !globStorage) {
+        free(parse);
+        free(globStorage);
+        return 1;
+    }
+    snprintf(parse, MAX_INPUT_BUFFER, "%s", expanded);
+    if (!splitPosixFieldsByIfs(parse)) {
+        free(parse);
+        free(globStorage);
+        return 2;
+    }
     char *argv[MAX_ARGS];
     int argc = parsePosixArguments(parse, argv);
-    if (!argc) return 0;
+    if (!argc) {
+        free(parse);
+        free(globStorage);
+        return 0;
+    }
     ShellFunction *function = findFunction(ctx, argv[0]);
-    if (function && !function->autoload) return executeFunction(ctx, function, argc, argv);
+    if (function && !function->autoload) {
+        int res = executeFunction(ctx, function, argc, argv);
+        free(parse);
+        free(globStorage);
+        return res;
+    }
     if (function && function->autoload) {
         char path[MAX_PATH];
         snprintf(path, sizeof(path), "%s\\FPATH\\%s.ksh", ctx->homePath, function->name);
         if (fileExists(path)) {
             ExecutePosixScript(ctx, path, argc, argv);
             function = findFunction(ctx, argv[0]);
-            if (function && !function->autoload) return executeFunction(ctx, function, argc, argv);
+            if (function && !function->autoload) {
+                int res = executeFunction(ctx, function, argc, argv);
+                free(parse);
+                free(globStorage);
+                return res;
+            }
         }
     }
-    char globStorage[MAX_ARGS][MAX_PATH];
     char *globbedArgv[MAX_ARGS];
     argc = xshExpandPosixGlobs(ctx, argc, argv, globStorage, globbedArgv);
-    if (argc < 0) return 1;
+    if (argc < 0) {
+        free(parse);
+        free(globStorage);
+        return 1;
+    }
     argv[0] = globbedArgv[0];
     for (int i = 0; i < argc; i++) {
         argv[i] = globbedArgv[i];
@@ -501,6 +550,8 @@ int executePosixSingleCommand(ShellContext *ctx, char *line) {
     snprintf(disabledName, sizeof(disabledName), "XSH_DISABLED_%s", argv[0]);
     if (getEnvironmentValue(disabledName, disabled, sizeof(disabled))) {
         fprintf(stderr, "%s: command disabled\n", argv[0]);
+        free(parse);
+        free(globStorage);
         return 1;
     }
     char deprecatedName[256], deprecated[8] = "";
@@ -515,10 +566,14 @@ int executePosixSingleCommand(ShellContext *ctx, char *line) {
         char readonlyValue[8] = "";
         if (getEnvironmentValue(marker, readonlyValue, sizeof(readonlyValue))) {
             fprintf(stderr, "%s: is read only\n", argv[0]);
+            free(parse);
+            free(globStorage);
             return 1;
         }
-        if (!setPosixScalar(argv[0], equals)) return 1;
-        return 0;
+        bool setOk = setPosixScalar(argv[0], equals);
+        free(parse);
+        free(globStorage);
+        return setOk ? 0 : 1;
     }
     char aliasName[256];
     snprintf(aliasName, sizeof(aliasName), "XSH_ALIAS_%s", argv[0]);
@@ -526,6 +581,8 @@ int executePosixSingleCommand(ShellContext *ctx, char *line) {
     if (getEnvironmentValue(aliasName, aliasValue, sizeof(aliasValue))) {
         const char *remainder = strchr(expanded, ' ');
         if (remainder) appendText(aliasValue, sizeof(aliasValue), remainder);
+        free(parse);
+        free(globStorage);
         return ctx->ExecuteLine(ctx, aliasValue);
     }
     for (Command *command = g_PosixCommands; command->name; command++) {
@@ -533,6 +590,8 @@ int executePosixSingleCommand(ShellContext *ctx, char *line) {
             !xshPosixBuiltinOverridden(argv[0])) {
             int result = command->execute(ctx, argc, argv, expanded);
             ctx->lastExitCode = result;
+            free(parse);
+            free(globStorage);
             return result;
         }
     }
@@ -540,6 +599,8 @@ int executePosixSingleCommand(ShellContext *ctx, char *line) {
     if (!resolvePosixExecutable(ctx, argv[0], resolved, sizeof(resolved))) {
         fprintf(stderr, "%s: command not found\n", argv[0]);
         ctx->lastExitCode = 127;
+        free(parse);
+        free(globStorage);
         return 127;
     }
     const char *extension = strrchr(resolved, '.');
@@ -547,6 +608,8 @@ int executePosixSingleCommand(ShellContext *ctx, char *line) {
                       _stricmp(extension, ".cmd") == 0)) {
         int result = ExecuteBatch(ctx, resolved, argc, argv, false);
         ctx->lastExitCode = result;
+        free(parse);
+        free(globStorage);
         return result;
     }
     bool shebangHandled = false;
@@ -554,10 +617,22 @@ int executePosixSingleCommand(ShellContext *ctx, char *line) {
                                                 &shebangHandled);
     if (shebangHandled) {
         ctx->lastExitCode = shebangResult;
+        free(parse);
+        free(globStorage);
         return shebangResult;
     }
     int result = spawnProcessArguments(resolved, argc, argv, 0);
     ctx->lastExitCode = result;
+    free(parse);
+    free(globStorage);
+    return result;
+}
+
+int executePosixSingleCommand(ShellContext *ctx, char *line) {
+    char *expanded = malloc(MAX_INPUT_BUFFER);
+    if (!expanded) return 1;
+    int result = executePosixSingleCommandBody(ctx, line, expanded);
+    free(expanded);
     return result;
 }
 

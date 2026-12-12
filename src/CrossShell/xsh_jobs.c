@@ -324,7 +324,9 @@ ShellJob *spawnBackgroundJobHandles(ShellContext *ctx, const char *commandLine,
     }
     char mutable[MAX_INPUT_BUFFER];
     char application[MAX_PATH] = "";
-    if (!GetModuleFileNameA(NULL, application, sizeof(application))) return NULL;
+    WCHAR wideApp[MAX_PATH * 2];
+    if (!GetModuleFileNameW(NULL, wideApp, (DWORD)(sizeof(wideApp) / sizeof(wideApp[0]))) ||
+        !xshWideToUtf8(wideApp, application, sizeof(application))) return NULL;
     HANDLE snapshot = (ctx->mode == SHELL_MODE_POSIX)
         ? xshCreateSubshellSnapshot(ctx) : NULL;
     char mapArg[64] = "";

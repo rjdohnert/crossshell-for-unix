@@ -235,7 +235,12 @@ int CmdCopy(ShellContext *ctx, int argc, char **argv, const char *raw) {
                                                  bool resetSourceArchive,
                                                  bool preserveOwnerAcl,
                                                  bool preserveAudit) {
-        HANDLE input = CreateFileA(source,
+        WCHAR wideSource[MAX_PATH * 2], wideDest[MAX_PATH * 2];
+        if (!xshUtf8ToWide(source, wideSource, (int)(sizeof(wideSource) / sizeof(wideSource[0]))) ||
+            !xshUtf8ToWide(destination, wideDest, (int)(sizeof(wideDest) / sizeof(wideDest[0])))) {
+            return SECURE_COPY_FAILED;
+        }
+        HANDLE input = CreateFileW(wideSource,
                                    GENERIC_READ | (deleteSource ? DELETE : 0) |
                                    (resetSourceArchive ? FILE_WRITE_ATTRIBUTES : 0),
                                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
@@ -250,7 +255,7 @@ int CmdCopy(ShellContext *ctx, int argc, char **argv, const char *raw) {
             CloseHandle(input);
             return SECURE_COPY_SKIPPED;
         }
-        DWORD destinationAttributes = GetFileAttributesA(destination);
+        DWORD destinationAttributes = GetFileAttributesW(wideDest);
         bool existed = destinationAttributes != INVALID_FILE_ATTRIBUTES;
         if (existed && (destinationAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
             CloseHandle(input);
@@ -260,7 +265,7 @@ int CmdCopy(ShellContext *ctx, int argc, char **argv, const char *raw) {
             CloseHandle(input);
             return SECURE_COPY_FAILED;
         }
-        HANDLE output = CreateFileA(destination, GENERIC_WRITE | DELETE,
+        HANDLE output = CreateFileW(wideDest, GENERIC_WRITE | DELETE,
                                     0, NULL, existed ? OPEN_EXISTING : CREATE_NEW,
                                     FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (output == INVALID_HANDLE_VALUE) {
@@ -1224,12 +1229,17 @@ int CmdMkdir(ShellContext *ctx, int argc, char **argv, const char *raw) {
             if (*cursor == '\\' || *cursor == '/') {
                 char saved = *cursor;
                 *cursor = '\0';
-                if (path[0] && GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES)
-                    CreateDirectoryA(path, NULL);
+                WCHAR widePart[MAX_PATH * 2];
+                if (path[0] &&
+                    xshUtf8ToWide(path, widePart, (int)(sizeof(widePart) / sizeof(widePart[0]))) &&
+                    GetFileAttributesW(widePart) == INVALID_FILE_ATTRIBUTES)
+                    CreateDirectoryW(widePart, NULL);
                 *cursor = saved;
             }
         }
-        if (CreateDirectoryA(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS) continue;
+        WCHAR wideFinal[MAX_PATH * 2];
+        if (xshUtf8ToWide(path, wideFinal, (int)(sizeof(wideFinal) / sizeof(wideFinal[0]))) &&
+            (CreateDirectoryW(wideFinal, NULL) || GetLastError() == ERROR_ALREADY_EXISTS)) continue;
         result = printWin32Error(NULL, path, GetLastError());
     }
     return result;
@@ -1258,7 +1268,12 @@ int CmdRmdir(ShellContext *ctx, int argc, char **argv, const char *raw) {
             bool okay = true;
             if (recursive && !quiet) okay = confirmDirectory(argv[i]);
             if (!okay) continue;
-            if (recursive ? !removeDirectoryTree(argv[i], quiet) : !RemoveDirectoryA(argv[i]))
+            WCHAR wideDir[MAX_PATH * 2];
+            bool removed = recursive
+                ? removeDirectoryTree(argv[i], quiet)
+                : (xshUtf8ToWide(argv[i], wideDir, (int)(sizeof(wideDir) / sizeof(wideDir[0]))) &&
+                   RemoveDirectoryW(wideDir));
+            if (!removed)
                 result = printWin32Error(NULL, argv[i], GetLastError());
         }
     }

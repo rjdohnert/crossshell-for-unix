@@ -14,7 +14,7 @@ $SourceFiles = @('xsh.c', 'xsh_core.c', 'xsh_arith.c', 'xsh_env.c', 'xsh_path.c'
                  'xsh_cmd_fs.c', 'xsh_cmd_sys.c', 'xsh_posix_vars.c',
                  'xsh_posix_builtins.c', 'xsh_exec.c', 'xsh_parser.c',
                  'xsh_process.c', 'xsh_pipeline.c', 'xsh_terminal.c',
-                 'xsh_expansion.c')
+                 'xsh_expansion.c', 'xsh_selftest.c')
 $BuildId = [Guid]::NewGuid().ToString('N')
 $BuildExecutable = "xsh-build-$BuildId.exe"
 
