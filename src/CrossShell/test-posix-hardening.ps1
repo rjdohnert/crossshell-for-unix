@@ -44,7 +44,10 @@ function Assert-BashParity {
     $start.RedirectStandardError = $true
     $start.CreateNoWindow = $true
     $process = [Diagnostics.Process]::Start($start)
-    $process.StandardInput.Write($Script)
+    $utf8NoBom = [Text.UTF8Encoding]::new($false)
+    $bytes = $utf8NoBom.GetBytes($Script.Replace("`r`n", "`n"))
+    $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $process.StandardInput.BaseStream.Flush()
     $process.StandardInput.Close()
     $bashOutput = $process.StandardOutput.ReadToEnd() +
                   $process.StandardError.ReadToEnd()
