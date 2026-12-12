@@ -154,9 +154,13 @@ static bool hasExactWin32EnvName(const char *name) {
     LPCH env = GetEnvironmentStringsA();
     if (!env) return false;
     size_t len = strlen(name);
+    bool ignoreCase = (_stricmp(name, "PATH") == 0);
     bool found = false;
     for (LPCH item = env; *item; item += strlen(item) + 1) {
-        if (strncmp(item, name, len) == 0 && item[len] == '=') {
+        bool match = ignoreCase
+            ? (_strnicmp(item, name, len) == 0)
+            : (strncmp(item, name, len) == 0);
+        if (match && item[len] == '=') {
             found = true;
             break;
         }
@@ -273,6 +277,7 @@ void xshSeedPosixVarsFromEnvironment(ShellContext *ctx) {
         if (nlen >= sizeof(name)) continue;
         memcpy(name, item, nlen);
         name[nlen] = '\0';
+        if (_stricmp(name, "PATH") == 0) strcpy_s(name, sizeof(name), "PATH");
         if (!findPosixVar(ctx, name)) {
             if (ctx->posixVarCount == ctx->posixVarCapacity) {
                 int nextCap = ctx->posixVarCapacity ? ctx->posixVarCapacity * 2 : 64;
@@ -310,6 +315,17 @@ static bool appendEnvironmentEntry(char **block, size_t *capacity,
     return true;
 }
 
+static bool isOverriddenInChildEnv(const ShellContext *ctx, const char *name) {
+    if (findPosixVar(ctx, name)) return true;
+    for (int i = 0; i < ctx->posixVarCount; i++) {
+        if (ctx->posixVars[i].exported &&
+            _stricmp(ctx->posixVars[i].name, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool xshBuildPosixEnvironmentBlock(const ShellContext *ctx, char **result) {
     if (!ctx || !result) return false;
     *result = NULL;
@@ -334,7 +350,7 @@ bool xshBuildPosixEnvironmentBlock(const ShellContext *ctx, char **result) {
             if (nameLength < sizeof(name)) {
                 memcpy(name, item, nameLength);
                 name[nameLength] = '\0';
-                if (findPosixVar(ctx, name)) continue;
+                if (isOverriddenInChildEnv(ctx, name)) continue;
             }
         }
         if (!appendEnvironmentEntry(&block, &capacity, &used,
