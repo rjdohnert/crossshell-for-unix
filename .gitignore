@@ -3,4 +3,4 @@
 
 *.old.exe
 *.html
-test-posix-hardening.ps1
+src/CrossShell/test*.ps1
