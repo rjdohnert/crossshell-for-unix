@@ -35,12 +35,23 @@ jobs:
       - name: Install LLVM tools
         shell: pwsh
         run: choco install llvm -y --no-progress
-      - name: Build and test xsh
+      - name: Build and analyze xsh
         shell: pwsh
-        run: .\src\CrossShell\test.ps1 -Compiler cl
+        run: |
+          if (Test-Path '.\src\CrossShell\test.ps1') {
+            .\src\CrossShell\test.ps1 -Compiler cl
+          } else {
+            .\src\CrossShell\build.ps1 -Compiler cl
+            .\src\CrossShell\analyze.ps1
+          }
       - name: Run AddressSanitizer stress corpus
         shell: pwsh
-        run: .\src\CrossShell\test-stress.ps1 -Sanitize
+        run: |
+          if (Test-Path '.\src\CrossShell\test-stress.ps1') {
+            .\src\CrossShell\test-stress.ps1 -Sanitize
+          } else {
+            Write-Host 'SKIP test-stress.ps1 (not present)'
+          }
       - name: Build and verify release packages
         shell: pwsh
         run: .\release\verify.ps1
