@@ -323,7 +323,7 @@ command -v where.exe >/dev/null 2>&1
         throw "POSIX child PATH preservation failed: $($preservedPath.Output)"
     }
     $nativePipeline = Invoke-Posix `
-        'PATH="$SystemRoot/System32:$SystemRoot"; cmd.exe /C echo %PATH% | head -n 1' `
+        'PATH="$SystemRoot/System32:$SystemRoot"; cmd.exe /C echo %PATH% | findstr /R ".*"' `
         @() @("--posix-env=windows")
     if ($nativePipeline.ExitCode -ne 0 -or $nativePipeline.Output -ne $windowsPath) {
         throw "Windows PATH conversion was not retained in pipeline children: $($nativePipeline.Output)"

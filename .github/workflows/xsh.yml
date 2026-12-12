@@ -29,6 +29,7 @@ jobs:
         run: |
           dotnet tool install --global wix --version 7.0.1
           $wixDirectory = Join-Path $HOME '.dotnet\tools'
+          & (Join-Path $wixDirectory 'wix.exe') eula accept wix7
           & (Join-Path $wixDirectory 'wix.exe') extension add WixToolset.UI.wixext/7.0.0
           $wixDirectory | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Install LLVM tools
